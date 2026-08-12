@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <title>Risus – Gerador de Personagem</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="app-header">
+    <h1>Risus – Gerador de Personagem</h1>
+  </header>
+
+  <main id="app">
+    <!-- Tela: Lista de personagens -->
+    <section id="screen-list" class="screen">
+      <div class="toolbar">
+        <button id="btn-new" class="btn primary">Novo personagem</button>
+      </div>
+      <div id="character-list" class="card-list"></div>
+    </section>
+
+    <!-- Tela: Editor de personagem -->
+    <section id="screen-editor" class="screen hidden">
+      <div class="toolbar">
+        <button id="btn-back-list" class="btn">← Voltar</button>
+        <button id="btn-save" class="btn primary">Salvar</button>
+      </div>
+
+      <form id="form-character" class="form">
+        <h2>Dados básicos</h2>
+        <label>
+          Nome
+          <input type="text" id="input-name" required />
+        </label>
+
+        <label>
+          Descrição
+          <textarea id="input-description" rows="3"></textarea>
+        </label>
+
+        <label>
+          Primary Cliché
+          <select id="input-primary-cliche"></select>
+        </label>
+
+        <h2>Clichés</h2>
+        <p class="hint">
+          Você tem <span id="dice-total">10</span> dados para distribuir em Clichés.
+          Máximo de 4 dados por Cliché para personagens iniciais.
+        </p>
+
+        <div id="cliche-list" class="cliche-list"></div>
+
+        <div class="cliche-actions">
+          <button type="button" id="btn-add-cliche" class="btn secondary">
+            + Adicionar Cliché
+          </button>
+        </div>
+
+        <h2>Opções avançadas</h2>
+
+        <label class="checkbox">
+          <input type="checkbox" id="input-hook" />
+          Personagem tem um Hook (ganha +1 dado)
+        </label>
+
+        <label>
+          Descrição do Hook (opcional)
+          <textarea id="input-hook-text" rows="2"></textarea>
+        </label>
+
+        <label>
+          Tale (biografia curta – ganha +1 dado se preenchida)
+          <textarea id="input-tale" rows="3"></textarea>
+        </label>
+
+        <label>
+          Lucky Shots (cada dado convertido em 3 Lucky Shots)
+          <input type="number" id="input-lucky-shots" min="0" value="0" />
+        </label>
+
+      </form>
+    </section>
+
+    <!-- Tela: Ficha / visualização -->
+    <section id="screen-view" class="screen hidden">
+      <div class="toolbar">
+        <button id="btn-back-list-2" class="btn">← Voltar</button>
+        <button id="btn-edit" class="btn secondary">Editar</button>
+        <button id="btn-share" class="btn primary">Compartilhar</button>
+      </div>
+
+      <article id="view-card" class="card"></article>
+    </section>
+  </main>
+
+  <footer class="app-footer">
+    <small>Risus: The Anything RPG – gerador não-oficial.</small>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
