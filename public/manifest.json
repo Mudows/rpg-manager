@@ -1,0 +1,16 @@
+{
+  "name": "MesaRPG — Companion Presencial",
+  "short_name": "MesaRPG",
+  "description": "Plataforma local-first de apoio para sessões presenciais de TTRPG.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0d0f14",
+  "theme_color": "#0d0f14",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
