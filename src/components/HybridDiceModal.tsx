@@ -127,6 +127,9 @@ export const HybridDiceModal: React.FC<HybridDiceModalProps> = ({
 
     setLastPreview(payload);
     onRollSubmitted(payload);
+    if (inputMode === 'digital') {
+      onClose();
+    }
   }
 
   return (

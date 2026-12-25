@@ -2,26 +2,32 @@ import React, { useEffect, useState } from 'react';
 import {
   Crown,
   Dices,
+  Eye,
+  Globe,
   KeyRound,
   Plus,
-  Users,
   Wifi,
   WifiOff,
   LogIn,
   Trash2,
   BookOpen,
+  Info,
+  NotebookPen,
+  Users,
 } from 'lucide-react';
 import type {
   AdvancementMode,
   AdventureNote,
   CampaignSetting,
   CharacterSheet,
+  ConflictState,
   DiceRollPayload,
   GameTable,
   LocalPassport,
   NpcRecord,
   PendingSheetProposal,
   UserRole,
+  WorldScenario,
 } from './types';
 import { CAMPAIGN_SETTINGS, getSettingDef } from './systems/risus';
 import { loadLocalPassport, toPublicIdentity } from './lib/identity';
@@ -36,6 +42,8 @@ import { PassportModal } from './components/PassportModal';
 import { PlayerWorkspace } from './components/PlayerWorkspace';
 import { GmWorkspace } from './components/GmWorkspace';
 import { RulesModal } from './components/RulesModal';
+import { CreditsModal } from './components/CreditsModal';
+import { ScenarioStudio } from './components/ScenarioStudio';
 
 interface Toast {
   id: number;
@@ -43,16 +51,27 @@ interface Toast {
   tone: 'info' | 'success' | 'warning';
 }
 
+function detectInitialHostDevice(): boolean {
+  const h = window.location.hostname;
+  return h === 'localhost' || h === '127.0.0.1' || h === '[::1]';
+}
+
 export function App() {
   const [passport, setPassport] = useState<LocalPassport | null>(() => loadLocalPassport());
   const [showPassportModal, setShowPassportModal] = useState(!loadLocalPassport());
-  const [role, setRole] = useState<UserRole>('gm');
+  // Host device natively runs in Narrator mode; LAN clients are strictly Player-only!
+  const [isHostDevice, setIsHostDevice] = useState<boolean>(() => detectInitialHostDevice());
+  const [playerTestPreview, setPlayerTestPreview] = useState<boolean>(false);
   const [wsStatus, setWsStatus] = useState<'connecting' | 'connected' | 'disconnected'>('disconnected');
   const [lanUrls, setLanUrls] = useState<string[]>([]);
 
   const [activeTable, setActiveTable] = useState<GameTable | null>(null);
+  const [activeScenario, setActiveScenario] = useState<WorldScenario | null>(null);
+  const [savingScenario, setSavingScenario] = useState(false);
+  const [gmLobbyTab, setGmLobbyTab] = useState<'tables' | 'scenarios'>('tables');
   const [joinPendingInfo, setJoinPendingInfo] = useState<{ code: string; name: string } | null>(null);
   const [hostTables, setHostTables] = useState<GameTable[]>([]);
+  const [hostScenarios, setHostScenarios] = useState<WorldScenario[]>([]);
   const [cachedTables, setCachedTables] = useState<GameTable[]>(() => listCachedTables());
   const [toasts, setToasts] = useState<Toast[]>([]);
 
@@ -61,14 +80,22 @@ export function App() {
     return params.get('join') || getLastTableCode();
   });
 
-  // Create Table form (GM — Risus + Campaign Setting!)
+  // Create Table form (GM — Risus + Campaign Setting + Optional Scenario!)
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [newTableName, setNewTableName] = useState('');
   const [newSetting, setNewSetting] = useState<CampaignSetting>('medieval');
   const [newMaxPlayers, setNewMaxPlayers] = useState(5);
   const [newAdventure, setNewAdventure] = useState('');
+  const [selectedScenarioId, setSelectedScenarioId] = useState<string>('');
+
+  // Create Scenario form (GM — Standalone Worldbuilding Studio)
+  const [showCreateScenarioForm, setShowCreateScenarioForm] = useState(false);
+  const [newScenarioName, setNewScenarioName] = useState('');
+  const [newScenarioDesc, setNewScenarioDesc] = useState('');
+  const [newScenarioSetting, setNewScenarioSetting] = useState<CampaignSetting>('medieval');
 
   const [showLobbyRules, setShowLobbyRules] = useState(false);
+  const [showCredits, setShowCredits] = useState(false);
 
   function pushToast(message: string, tone: Toast['tone'] = 'info') {
     const id = Date.now() + Math.random();
@@ -78,10 +105,12 @@ export function App() {
     }, 4500);
   }
 
+  const effectiveRole: UserRole = isHostDevice && !playerTestPreview ? 'gm' : 'player';
+
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    if (params.get('join')) {
-      setRole('player');
+    if (params.get('join') && !detectInitialHostDevice()) {
+      setPlayerTestPreview(true);
     }
   }, []);
 
@@ -118,6 +147,9 @@ export function App() {
     fetch('/api/host-info')
       .then((r) => r.json())
       .then((d) => {
+        if (typeof d.isHostClient === 'boolean') {
+          setIsHostDevice(d.isHostClient);
+        }
         if (Array.isArray(d.devLanUrls) && window.location.port === '5173') {
           setLanUrls(d.devLanUrls);
         } else if (Array.isArray(d.lanUrls)) {
@@ -133,14 +165,21 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (!passport) return;
+    if (!passport || !isHostDevice) return;
     fetch(`/api/tables?gmId=${encodeURIComponent(passport.id)}`)
-      .then((r) => r.json())
+      .then((r) => (r.ok ? r.json() : []))
       .then((list) => {
         if (Array.isArray(list)) setHostTables(list);
       })
       .catch(() => {});
-  }, [passport, activeTable]);
+
+    fetch(`/api/scenarios?gmId=${encodeURIComponent(passport.id)}`)
+      .then((r) => (r.ok ? r.json() : []))
+      .then((list) => {
+        if (Array.isArray(list)) setHostScenarios(list);
+      })
+      .catch(() => {});
+  }, [passport, activeTable, activeScenario, isHostDevice]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -167,6 +206,7 @@ export function App() {
           setting: newSetting,
           maxPlayers: newMaxPlayers,
           adventureName: newAdventure.trim(),
+          scenarioId: selectedScenarioId || undefined,
           gmId: passport.id,
           gmName: passport.name,
         }),
@@ -177,10 +217,73 @@ export function App() {
       setShowCreateForm(false);
       setNewTableName('');
       setNewAdventure('');
+      setSelectedScenarioId('');
       openTableAsGm(created);
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Erro ao criar mesa.', 'warning');
     }
+  }
+
+  async function handleCreateScenario(e: React.FormEvent) {
+    e.preventDefault();
+    if (!passport || !newScenarioName.trim()) return;
+    try {
+      const res = await fetch('/api/scenarios', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: newScenarioName.trim(),
+          description: newScenarioDesc.trim(),
+          setting: newScenarioSetting,
+          gmId: passport.id,
+          gmName: passport.name,
+        }),
+      });
+      if (!res.ok) throw new Error('Falha ao criar cenário.');
+      const created = (await res.json()) as WorldScenario;
+      setHostScenarios((prev) => [created, ...prev]);
+      setShowCreateScenarioForm(false);
+      setNewScenarioName('');
+      setNewScenarioDesc('');
+      setActiveScenario(created);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Erro ao criar cenário.', 'warning');
+    }
+  }
+
+  async function handleUpdateScenario(updated: WorldScenario) {
+    setActiveScenario(updated);
+    setHostScenarios((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+    setSavingScenario(true);
+    try {
+      const res = await fetch(`/api/scenarios/${updated.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updated),
+      });
+      if (res.ok) {
+        const saved = (await res.json()) as WorldScenario;
+        setHostScenarios((prev) => prev.map((s) => (s.id === saved.id ? saved : s)));
+      }
+    } catch {
+      pushToast('Erro ao salvar alterações do cenário.', 'warning');
+    } finally {
+      setSavingScenario(false);
+    }
+  }
+
+  async function handleDeleteScenario(id: string) {
+    await fetch(`/api/scenarios/${id}`, { method: 'DELETE' }).catch(() => {});
+    setHostScenarios((prev) => prev.filter((s) => s.id !== id));
+    if (activeScenario?.id === id) setActiveScenario(null);
+  }
+
+  function startNewTableFromScenario(scenario: WorldScenario) {
+    setActiveScenario(null);
+    setGmLobbyTab('tables');
+    setSelectedScenarioId(scenario.id);
+    setNewSetting(scenario.setting);
+    setShowCreateForm(true);
   }
 
   async function handleDeleteTable(id: string) {
@@ -189,8 +292,8 @@ export function App() {
   }
 
   function openTableAsGm(table: GameTable) {
-    if (!passport) return;
-    setRole('gm');
+    if (!passport || !isHostDevice) return;
+    setPlayerTestPreview(false);
     setActiveTable(table);
     wsClient.send({
       type: 'auth',
@@ -221,9 +324,25 @@ export function App() {
     }
   }
 
+  // --- Standalone Scenario Studio (Host Only, outside any Table) ---
+  if (passport && activeScenario && effectiveRole === 'gm' && isHostDevice) {
+    return (
+      <>
+        <ScenarioStudio
+          scenario={activeScenario}
+          saving={savingScenario}
+          onExit={() => setActiveScenario(null)}
+          onUpdateScenario={handleUpdateScenario}
+          onCreateTableFromScenario={startNewTableFromScenario}
+        />
+        <ToastOverlay toasts={toasts} />
+      </>
+    );
+  }
+
   // --- Active Workspaces ---
   if (passport && activeTable) {
-    if (role === 'gm' && activeTable.gmId === passport.id) {
+    if (effectiveRole === 'gm' && isHostDevice && activeTable.gmId === passport.id) {
       return (
         <>
           <GmWorkspace
@@ -231,6 +350,7 @@ export function App() {
             table={activeTable}
             lanUrls={lanUrls}
             onExitTable={() => setActiveTable(null)}
+            onSwitchToPlayerPreview={() => setPlayerTestPreview(true)}
             onStartSession={(title) =>
               wsClient.send({ type: 'start_session', tableId: activeTable.id, title })
             }
@@ -277,6 +397,9 @@ export function App() {
             onSaveNpcs={(npcs: NpcRecord[]) =>
               wsClient.send({ type: 'save_npcs', tableId: activeTable.id, npcs })
             }
+            onSaveConflict={(conflict: ConflictState) =>
+              wsClient.send({ type: 'save_conflict', tableId: activeTable.id, conflict })
+            }
             onTransferTool={(fromCharacterId, toCharacterId, toolId, note) =>
               wsClient.send({
                 type: 'transfer_tool',
@@ -300,8 +423,22 @@ export function App() {
           table={activeTable}
           wsStatus={wsStatus}
           onExitTable={() => setActiveTable(null)}
+          onReturnToGmMode={
+            isHostDevice && activeTable.gmId === passport.id
+              ? () => setPlayerTestPreview(false)
+              : undefined
+          }
           onUpsertCharacter={(character: CharacterSheet) =>
             wsClient.send({ type: 'upsert_character', tableId: activeTable.id, character })
+          }
+          onPlayerPlayUpdate={(characterId, patch, auditSummary) =>
+            wsClient.send({
+              type: 'player_play_update',
+              tableId: activeTable.id,
+              characterId,
+              ...patch,
+              auditSummary,
+            })
           }
           onSubmitProposal={(proposal: PendingSheetProposal) =>
             wsClient.send({ type: 'submit_proposal', tableId: activeTable.id, proposal })
@@ -361,6 +498,16 @@ export function App() {
               <span className="hidden sm:inline">Regras Risus</span>
             </button>
 
+            <button
+              type="button"
+              onClick={() => setShowCredits(true)}
+              className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-amber-300 text-xs font-semibold flex items-center gap-1.5"
+              title="Créditos e atribuições"
+            >
+              <Info className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Créditos</span>
+            </button>
+
             <span
               className={`inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-1 rounded-full border ${
                 wsStatus === 'connected'
@@ -388,33 +535,47 @@ export function App() {
       </header>
 
       <main className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-10 space-y-8">
-        {/* Role Switcher */}
-        <section className="max-w-xl mx-auto">
-          <div className="grid grid-cols-2 gap-3 p-1.5 rounded-2xl bg-[#131722] border border-slate-800">
+        {/* Host-only Mode Banner: Native Narrator + Player Preview Toggle */}
+        {isHostDevice && (
+          <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[#131722] border border-slate-800 px-4 py-3">
+            <div className="flex items-center gap-2.5">
+              <div className="p-2 rounded-xl bg-amber-500/15 text-amber-400">
+                {playerTestPreview ? <Eye className="w-4 h-4" /> : <Crown className="w-4 h-4" />}
+              </div>
+              <div>
+                <div className="text-xs font-bold text-white">
+                  {playerTestPreview
+                    ? 'Visão do Jogador (Modo de Teste do Narrador)'
+                    : 'Aplicativo Host — Modo Narrador Nativo'}
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  {playerTestPreview
+                    ? 'Simulando a experiência que seus jogadores veem ao conectar pelo celular.'
+                    : 'Jogadores conectados pela rede têm acesso exclusivo às suas fichas.'}
+                </div>
+              </div>
+            </div>
             <button
               type="button"
-              onClick={() => setRole('player')}
-              className={`py-3.5 px-4 rounded-xl flex items-center justify-center gap-2.5 text-sm font-bold transition-all ${
-                role === 'player'
-                  ? 'bg-amber-500 text-slate-950 shadow-lg shadow-amber-500/20'
-                  : 'text-slate-400 hover:text-white'
+              onClick={() => setPlayerTestPreview((v) => !v)}
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors ${
+                playerTestPreview
+                  ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                  : 'bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-300'
               }`}
             >
-              <Users className="w-5 h-5" /> Sou Jogador
+              {playerTestPreview ? (
+                <>
+                  <Crown className="w-3.5 h-3.5" /> Voltar ao Modo Narrador
+                </>
+              ) : (
+                <>
+                  <Eye className="w-3.5 h-3.5" /> Visão do Jogador (Teste)
+                </>
+              )}
             </button>
-            <button
-              type="button"
-              onClick={() => setRole('gm')}
-              className={`py-3.5 px-4 rounded-xl flex items-center justify-center gap-2.5 text-sm font-bold transition-all ${
-                role === 'gm'
-                  ? 'bg-amber-500 text-slate-950 shadow-lg shadow-amber-500/20'
-                  : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              <Crown className="w-5 h-5" /> Sou Narrador
-            </button>
-          </div>
-        </section>
+          </section>
+        )}
 
         {joinPendingInfo && (
           <div className="max-w-xl mx-auto rounded-2xl bg-amber-500/15 border border-amber-500/40 p-5 text-center space-y-2">
@@ -425,8 +586,8 @@ export function App() {
           </div>
         )}
 
-        {/* PLAYER VIEW */}
-        {role === 'player' && (
+        {/* PLAYER VIEW (LAN Clients OR Narrator Test Preview) */}
+        {effectiveRole === 'player' && (
           <section className="max-w-xl mx-auto space-y-6">
             <form
               onSubmit={handleJoinByCode}
@@ -458,7 +619,7 @@ export function App() {
             {cachedTables.length > 0 && (
               <div className="space-y-2.5">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                  Suas Mesas Recentes (Acesso Offline)
+                  Suas Mesas Recentes (Acesso Offline às Fichas)
                 </h3>
                 <div className="space-y-2">
                   {cachedTables.map((t) => (
@@ -484,162 +645,372 @@ export function App() {
                           Risus ({getSettingDef(t.setting).label}) • Código {t.code} • Narrador: {t.gmName}
                         </div>
                       </div>
-                      <span className="text-xs font-semibold text-amber-400">Abrir →</span>
+                      <span className="text-xs font-semibold text-amber-400">Abrir Ficha →</span>
                     </button>
                   ))}
                 </div>
               </div>
             )}
+
+            {!isHostDevice && (
+              <p className="text-center text-[11px] text-slate-500 pt-2">
+                Conectado como Jogador. Para criar e gerenciar suas próprias mesas como Narrador, é necessário executar o aplicativo MesaRPG no seu próprio dispositivo.
+              </p>
+            )}
           </section>
         )}
 
-        {/* GM VIEW */}
-        {role === 'gm' && (
+        {/* GM VIEW (Host Device Only) */}
+        {effectiveRole === 'gm' && isHostDevice && (
           <section className="space-y-6">
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <h2 className="text-lg font-bold text-white">Suas Mesas Risus</h2>
-                <p className="text-xs text-slate-400">
-                  Este dispositivo atua como servidor local para os jogadores na mesma rede Wi-Fi.
-                </p>
+            {/* GM Lobby Navigation Tabs: Mesas vs. Cenários */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setGmLobbyTab('tables')}
+                  className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors ${
+                    gmLobbyTab === 'tables'
+                      ? 'bg-amber-500/15 border border-amber-500/40 text-amber-300'
+                      : 'bg-[#141821] border border-slate-800 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <Dices className="w-4 h-4" /> Suas Mesas ({hostTables.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setGmLobbyTab('scenarios')}
+                  className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors ${
+                    gmLobbyTab === 'scenarios'
+                      ? 'bg-indigo-500/15 border border-indigo-500/40 text-indigo-300'
+                      : 'bg-[#141821] border border-slate-800 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <Globe className="w-4 h-4" /> Estúdio de Cenários ({hostScenarios.length})
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowCreateForm((v) => !v)}
-                className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 shadow-lg shadow-amber-500/20"
-              >
-                <Plus className="w-4 h-4" /> Nova Mesa
-              </button>
+
+              {gmLobbyTab === 'tables' ? (
+                <button
+                  type="button"
+                  onClick={() => setShowCreateForm((v) => !v)}
+                  className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 shadow-lg shadow-amber-500/20"
+                >
+                  <Plus className="w-4 h-4" /> Nova Mesa
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setShowCreateScenarioForm((v) => !v)}
+                  className="px-4 py-2.5 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white font-bold text-xs flex items-center gap-1.5 shadow-lg shadow-indigo-500/20"
+                >
+                  <Plus className="w-4 h-4" /> Novo Cenário
+                </button>
+              )}
             </div>
 
-            {showCreateForm && (
-              <form
-                onSubmit={handleCreateTable}
-                className="rounded-2xl bg-[#141821] border border-amber-500/40 p-5 space-y-4"
-              >
-                <h3 className="text-sm font-bold text-amber-300">Configurar Nova Mesa Risus</h3>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1">Nome da Mesa / Campanha</label>
-                    <input
-                      type="text"
-                      required
-                      value={newTableName}
-                      onChange={(e) => setNewTableName(e.target.value)}
-                      placeholder="Ex: Crônicas da Taverna do Grifo"
-                      className="w-full rounded-xl bg-[#0b0e14] border border-slate-700 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-amber-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1">
-                      Cenário / Gênero da Campanha
-                    </label>
-                    <select
-                      value={newSetting}
-                      onChange={(e) => setNewSetting(e.target.value as CampaignSetting)}
-                      className="w-full rounded-xl bg-[#0b0e14] border border-slate-700 px-3.5 py-2.5 text-sm text-white"
-                    >
-                      {CAMPAIGN_SETTINGS.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.label}
-                        </option>
-                      ))}
-                    </select>
-                    <p className="text-[10px] text-slate-500 mt-1">
-                      {getSettingDef(newSetting).description} (Guia o catálogo e o gerador aleatório!)
-                    </p>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1">Máx. Jogadores</label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={12}
-                      value={newMaxPlayers}
-                      onChange={(e) => setNewMaxPlayers(Number(e.target.value))}
-                      className="w-full rounded-xl bg-[#0b0e14] border border-slate-700 px-3.5 py-2.5 text-sm text-white font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1">Aventura (Opcional)</label>
-                    <input
-                      type="text"
-                      value={newAdventure}
-                      onChange={(e) => setNewAdventure(e.target.value)}
-                      placeholder="Ex: O Mistério do Farol"
-                      className="w-full rounded-xl bg-[#0b0e14] border border-slate-700 px-3.5 py-2.5 text-sm text-white"
-                    />
-                  </div>
-                </div>
-                <div className="flex justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setShowCreateForm(false)}
-                    className="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 text-xs font-semibold"
+            {gmLobbyTab === 'tables' && (
+              <>
+                {showCreateForm && (
+                  <form
+                    onSubmit={handleCreateTable}
+                    className="rounded-2xl bg-[#141821] border border-amber-500/40 p-5 space-y-4"
                   >
-                    Cancelar
-                  </button>
-                  <button
-                    type="submit"
-                    className="px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs"
-                  >
-                    Criar Mesa e Abrir Estúdio
-                  </button>
-                </div>
-              </form>
-            )}
-
-            {hostTables.length === 0 ? (
-              <div className="rounded-2xl bg-[#141821] border border-dashed border-slate-800 p-10 text-center space-y-2">
-                <p className="text-sm font-semibold text-slate-300">Você ainda não criou nenhuma mesa Risus.</p>
-                <p className="text-xs text-slate-500">
-                  Clique em <strong>Nova Mesa</strong> e escolha o cenário da sua campanha!
-                </p>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {hostTables.map((t) => (
-                  <div
-                    key={t.id}
-                    className="rounded-2xl bg-[#141821] border border-slate-800 hover:border-amber-500/40 p-4 flex flex-col justify-between gap-4 transition-colors"
-                  >
-                    <div className="flex items-start justify-between gap-2">
+                    <h3 className="text-sm font-bold text-amber-300">Configurar Nova Mesa Risus</h3>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <div>
-                        <div className="flex items-center gap-2">
-                          <h3 className="text-base font-bold text-white">{t.name}</h3>
-                          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 font-bold">
-                            {t.code}
-                          </span>
-                        </div>
-                        <p className="text-xs text-slate-400 mt-0.5">
-                          Risus • {getSettingDef(t.setting).label} {t.adventureName ? `• ${t.adventureName}` : ''}
+                        <label className="block text-xs font-medium text-slate-300 mb-1">Nome da Mesa / Campanha</label>
+                        <input
+                          type="text"
+                          required
+                          value={newTableName}
+                          onChange={(e) => setNewTableName(e.target.value)}
+                          placeholder="Ex: Crônicas da Taverna do Grifo"
+                          className="w-full rounded-xl bg-[#0b0e14] border border-slate-700 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-amber-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-300 mb-1">
+                          Carregar Cenário de Referência (Opcional)
+                        </label>
+                        <select
+                          value={selectedScenarioId}
+                          onChange={(e) => {
+                            const id = e.target.value;
+                            setSelectedScenarioId(id);
+                            const found = hostScenarios.find((s) => s.id === id);
+                            if (found) setNewSetting(found.setting);
+                          }}
+                          className="w-full rounded-xl bg-[#0b0e14] border border-slate-700 px-3.5 py-2.5 text-sm text-white"
+                        >
+                          <option value="">Nenhum (começar do zero)</option>
+                          {hostScenarios.map((sc) => (
+                            <option key={sc.id} value={sc.id}>
+                              {sc.name} ({sc.notes.length} notas • {sc.npcs.length} NPCs)
+                            </option>
+                          ))}
+                        </select>
+                        {selectedScenarioId && (
+                          <p className="text-[10px] text-indigo-300 mt-1">
+                            As notas e NPCs do cenário serão copiados de forma independente para uma pasta recolhida nesta mesa.
+                          </p>
+                        )}
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-300 mb-1">
+                          Gênero da Campanha (Risus)
+                        </label>
+                        <select
+                          value={newSetting}
+                          onChange={(e) => setNewSetting(e.target.value as CampaignSetting)}
+                          className="w-full rounded-xl bg-[#0b0e14] border border-slate-700 px-3.5 py-2.5 text-sm text-white"
+                        >
+                          {CAMPAIGN_SETTINGS.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.label}
+                            </option>
+                          ))}
+                        </select>
+                        <p className="text-[10px] text-slate-500 mt-1">
+                          {getSettingDef(newSetting).description}
                         </p>
                       </div>
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-medium text-slate-300 mb-1">Máx. Jogadores</label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={12}
+                            value={newMaxPlayers}
+                            onChange={(e) => setNewMaxPlayers(Number(e.target.value))}
+                            className="w-full rounded-xl bg-[#0b0e14] border border-slate-700 px-3.5 py-2.5 text-sm text-white font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-slate-300 mb-1">Aventura (Opcional)</label>
+                          <input
+                            type="text"
+                            value={newAdventure}
+                            onChange={(e) => setNewAdventure(e.target.value)}
+                            placeholder="Ex: O Farol"
+                            className="w-full rounded-xl bg-[#0b0e14] border border-slate-700 px-3.5 py-2.5 text-sm text-white"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex justify-end gap-2">
                       <button
                         type="button"
-                        onClick={() => handleDeleteTable(t.id)}
-                        className="p-1.5 rounded-lg text-slate-500 hover:text-red-400 hover:bg-slate-800"
-                        title="Excluir mesa"
+                        onClick={() => {
+                          setShowCreateForm(false);
+                          setSelectedScenarioId('');
+                        }}
+                        className="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 text-xs font-semibold"
                       >
-                        <Trash2 className="w-4 h-4" />
+                        Cancelar
+                      </button>
+                      <button
+                        type="submit"
+                        className="px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs"
+                      >
+                        Criar Mesa e Abrir Estúdio
                       </button>
                     </div>
+                  </form>
+                )}
 
-                    <div className="flex items-center justify-between pt-2 border-t border-slate-800/80">
-                      <span className="text-xs text-slate-400">
-                        {t.sessions.length} sessão(ões) • {t.characters.length} ficha(s)
-                      </span>
+                {hostTables.length === 0 ? (
+                  <div className="rounded-2xl bg-[#141821] border border-dashed border-slate-800 p-10 text-center space-y-2">
+                    <p className="text-sm font-semibold text-slate-300">Você ainda não criou nenhuma mesa Risus.</p>
+                    <p className="text-xs text-slate-500">
+                      Clique em <strong>Nova Mesa</strong> ou monte primeiro seu mundo no <strong>Estúdio de Cenários</strong>!
+                    </p>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {hostTables.map((t) => (
+                      <div
+                        key={t.id}
+                        className="rounded-2xl bg-[#141821] border border-slate-800 hover:border-amber-500/40 p-4 flex flex-col justify-between gap-4 transition-colors"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <h3 className="text-base font-bold text-white">{t.name}</h3>
+                              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 font-bold">
+                                {t.code}
+                              </span>
+                            </div>
+                            <p className="text-xs text-slate-400 mt-0.5">
+                              Risus • {getSettingDef(t.setting).label} {t.adventureName ? `• ${t.adventureName}` : ''}
+                            </p>
+                            {t.sourceScenarioName && (
+                              <span className="inline-flex items-center gap-1 mt-1.5 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-indigo-500/15 border border-indigo-500/30 text-indigo-300">
+                                <Globe className="w-2.5 h-2.5" /> Cenário: {t.sourceScenarioName}
+                              </span>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteTable(t.id)}
+                            className="p-1.5 rounded-lg text-slate-500 hover:text-red-400 hover:bg-slate-800"
+                            title="Excluir mesa"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+
+                        <div className="flex items-center justify-between pt-2 border-t border-slate-800/80">
+                          <span className="text-xs text-slate-400">
+                            {t.sessions.length} sessão(ões) • {t.characters.length} ficha(s)
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => openTableAsGm(t)}
+                            className="px-4 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs"
+                          >
+                            Abrir Estúdio →
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+
+            {gmLobbyTab === 'scenarios' && (
+              <>
+                {showCreateScenarioForm && (
+                  <form
+                    onSubmit={handleCreateScenario}
+                    className="rounded-2xl bg-[#141821] border border-indigo-500/40 p-5 space-y-4"
+                  >
+                    <h3 className="text-sm font-bold text-indigo-300">Criar Novo Cenário de RPG</h3>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className="block text-xs font-medium text-slate-300 mb-1">Nome do Cenário</label>
+                        <input
+                          type="text"
+                          required
+                          value={newScenarioName}
+                          onChange={(e) => setNewScenarioName(e.target.value)}
+                          placeholder="Ex: Reinos de Cinza e Névoa"
+                          className="w-full rounded-xl bg-[#0b0e14] border border-slate-700 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-300 mb-1">Gênero Base (Risus)</label>
+                        <select
+                          value={newScenarioSetting}
+                          onChange={(e) => setNewScenarioSetting(e.target.value as CampaignSetting)}
+                          className="w-full rounded-xl bg-[#0b0e14] border border-slate-700 px-3.5 py-2.5 text-sm text-white"
+                        >
+                          {CAMPAIGN_SETTINGS.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="block text-xs font-medium text-slate-300 mb-1">Descrição (Opcional)</label>
+                        <input
+                          type="text"
+                          value={newScenarioDesc}
+                          onChange={(e) => setNewScenarioDesc(e.target.value)}
+                          placeholder="Uma premissa curta do mundo, época ou conflito central..."
+                          className="w-full rounded-xl bg-[#0b0e14] border border-slate-700 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
+                        />
+                      </div>
+                    </div>
+                    <div className="flex justify-end gap-2">
                       <button
                         type="button"
-                        onClick={() => openTableAsGm(t)}
-                        className="px-4 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs"
+                        onClick={() => setShowCreateScenarioForm(false)}
+                        className="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 text-xs font-semibold"
                       >
-                        Abrir Estúdio →
+                        Cancelar
+                      </button>
+                      <button
+                        type="submit"
+                        className="px-5 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white font-bold text-xs"
+                      >
+                        Criar e Abrir Cenário
                       </button>
                     </div>
+                  </form>
+                )}
+
+                {hostScenarios.length === 0 ? (
+                  <div className="rounded-2xl bg-[#141821] border border-dashed border-slate-800 p-10 text-center space-y-2">
+                    <Globe className="w-8 h-8 text-indigo-400/60 mx-auto" />
+                    <p className="text-sm font-semibold text-slate-300">Nenhum cenário criado ainda.</p>
+                    <p className="text-xs text-slate-500 max-w-md mx-auto">
+                      Crie mundos, regiões, facções e NPCs fora de uma mesa e carregue-os em quantas campanhas quiser como referência pronta!
+                    </p>
                   </div>
-                ))}
-              </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {hostScenarios.map((sc) => (
+                      <div
+                        key={sc.id}
+                        className="rounded-2xl bg-[#141821] border border-slate-800 hover:border-indigo-500/40 p-4 flex flex-col justify-between gap-4 transition-colors"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <h3 className="text-base font-bold text-white">{sc.name}</h3>
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300">
+                                {getSettingDef(sc.setting).label}
+                              </span>
+                            </div>
+                            <p className="text-xs text-slate-400 mt-1 line-clamp-2">
+                              {sc.description || 'Sem descrição.'}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteScenario(sc.id)}
+                            className="p-1.5 rounded-lg text-slate-500 hover:text-red-400 hover:bg-slate-800"
+                            title="Excluir cenário"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+
+                        <div className="flex items-center justify-between pt-2 border-t border-slate-800/80 gap-2 flex-wrap">
+                          <span className="text-xs text-slate-400 flex items-center gap-3">
+                            <span className="inline-flex items-center gap-1">
+                              <NotebookPen className="w-3.5 h-3.5 text-slate-500" /> {sc.notes.length} nota(s)
+                            </span>
+                            <span className="inline-flex items-center gap-1">
+                              <Users className="w-3.5 h-3.5 text-slate-500" /> {sc.npcs.length} NPC(s)
+                            </span>
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => startNewTableFromScenario(sc)}
+                              className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 font-semibold text-xs"
+                            >
+                              Usar em Mesa
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setActiveScenario(sc)}
+                              className="px-4 py-1.5 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white font-bold text-xs"
+                            >
+                              Abrir Cenário →
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
             )}
           </section>
         )}
@@ -655,6 +1026,8 @@ export function App() {
       )}
 
       {showLobbyRules && <RulesModal onClose={() => setShowLobbyRules(false)} />}
+
+      {showCredits && <CreditsModal onClose={() => setShowCredits(false)} />}
 
       <ToastOverlay toasts={toasts} />
     </div>

@@ -29,8 +29,13 @@ interface RisusSheetProps {
   data: RisusSheetData;
   setting: CampaignSetting;
   readOnly?: boolean;
+  playMode?: boolean; // Play Mode: can decrease/recover clichés up to maxDice & freely manage tools (silently logged to GM)
   transferTargets?: CharacterSheet[];
   onChange: (nextData: RisusSheetData) => void;
+  onPlayModeUpdate?: (
+    patch: { cliches?: RisusCliche[]; tools?: RisusTool[]; circumstantialBonus?: number },
+    auditSummary?: string
+  ) => void;
   onOpenRollWithCliche?: (clicheId: string) => void;
   onTransferTool?: (toolId: string, toCharacterId: string, note: string) => void;
 }
@@ -39,8 +44,10 @@ export const RisusSheet: React.FC<RisusSheetProps> = ({
   data,
   setting,
   readOnly = false,
+  playMode = false,
   transferTargets = [],
   onChange,
+  onPlayModeUpdate,
   onOpenRollWithCliche,
   onTransferTool,
 }) => {
@@ -98,13 +105,33 @@ export const RisusSheet: React.FC<RisusSheetProps> = ({
     });
   }, [toolQuery, showAllSettingsTools, setting]);
 
+  const lockStructure = readOnly || playMode;
+
   function update(patch: Partial<RisusSheetData>) {
     if (readOnly) return;
     onChange({ ...data, ...patch });
   }
 
+  function updateClichesInPlayOrEdit(nextCliches: RisusCliche[]) {
+    if (readOnly) return;
+    if (playMode && onPlayModeUpdate) {
+      onPlayModeUpdate({ cliches: nextCliches });
+    } else {
+      update({ cliches: nextCliches });
+    }
+  }
+
+  function updateToolsInPlayOrEdit(nextTools: RisusTool[], auditSummary?: string) {
+    if (readOnly) return;
+    if (playMode && onPlayModeUpdate) {
+      onPlayModeUpdate({ tools: nextTools }, auditSummary);
+    } else {
+      update({ tools: nextTools });
+    }
+  }
+
   function addCliche(name: string, dice: number) {
-    if (!name.trim() || readOnly) return;
+    if (!name.trim() || lockStructure) return;
     const clamped = Math.max(1, Math.min(6, dice));
     const next: RisusCliche = {
       id: `cl_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
@@ -118,12 +145,16 @@ export const RisusSheet: React.FC<RisusSheetProps> = ({
 
   function addTool(name: string, bonus: number) {
     if (!name.trim() || readOnly) return;
+    const clampedBonus = Math.max(0, Math.min(6, bonus));
     const next: RisusTool = {
       id: `tool_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
       name: name.trim(),
-      bonus: Math.max(0, Math.min(6, bonus)),
+      bonus: clampedBonus,
     };
-    update({ tools: [...tools, next] });
+    updateToolsInPlayOrEdit(
+      [...tools, next],
+      `adicionou ferramenta "${next.name}" (+${clampedBonus}d)`
+    );
   }
 
   const canTransfer = Boolean(onTransferTool && transferTargets.length > 0 && !readOnly);
@@ -146,22 +177,22 @@ export const RisusSheet: React.FC<RisusSheetProps> = ({
             <label className="block text-[11px] font-medium text-slate-400 mb-1">Nome</label>
             <input
               type="text"
-              disabled={readOnly}
+              disabled={lockStructure}
               value={data.name || ''}
               onChange={(e) => update({ name: e.target.value })}
               placeholder="Nome do Personagem"
-              className="w-full rounded-xl bg-[#0b0e14] border border-slate-700/80 px-3.5 py-2 text-sm font-bold text-white focus:outline-none focus:border-amber-500 disabled:opacity-60"
+              className="w-full rounded-xl bg-[#0b0e14] border border-slate-700/80 px-3.5 py-2 text-sm font-bold text-white focus:outline-none focus:border-amber-500 disabled:opacity-75"
             />
           </div>
           <div>
             <label className="block text-[11px] font-medium text-slate-400 mb-1">Descrição</label>
             <textarea
               rows={2}
-              disabled={readOnly}
+              disabled={lockStructure}
               value={data.description || ''}
               onChange={(e) => update({ description: e.target.value })}
               placeholder="Breve descrição do personagem..."
-              className="w-full rounded-xl bg-[#0b0e14] border border-slate-700/80 px-3.5 py-2 text-xs text-slate-200 placeholder-slate-600 focus:outline-none focus:border-amber-500 disabled:opacity-60"
+              className="w-full rounded-xl bg-[#0b0e14] border border-slate-700/80 px-3.5 py-2 text-xs text-slate-200 placeholder-slate-600 focus:outline-none focus:border-amber-500 disabled:opacity-75"
             />
           </div>
         </div>
@@ -194,7 +225,14 @@ export const RisusSheet: React.FC<RisusSheetProps> = ({
               type="number"
               disabled={readOnly}
               value={Number(data.circumstantialBonus ?? 0)}
-              onChange={(e) => update({ circumstantialBonus: Number(e.target.value) })}
+              onChange={(e) => {
+                const val = Number(e.target.value);
+                if (playMode && onPlayModeUpdate) {
+                  onPlayModeUpdate({ circumstantialBonus: val });
+                } else {
+                  update({ circumstantialBonus: val });
+                }
+              }}
               className="w-14 rounded-lg bg-[#0b0e14] border border-slate-700 py-0.5 text-center font-mono text-base font-black text-amber-300 focus:outline-none focus:border-amber-500"
               title="Dados bônus/penalidade circunstanciais definidos pelo Narrador"
             />
@@ -215,9 +253,7 @@ export const RisusSheet: React.FC<RisusSheetProps> = ({
             <button
               type="button"
               onClick={() =>
-                update({
-                  cliches: cliches.map((c) => ({ ...c, currentDice: c.maxDice })),
-                })
+                updateClichesInPlayOrEdit(cliches.map((c) => ({ ...c, currentDice: c.maxDice })))
               }
               className="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-xs font-semibold flex items-center gap-1"
             >
@@ -262,7 +298,7 @@ export const RisusSheet: React.FC<RisusSheetProps> = ({
                     <span>•</span>
                     <span className="inline-flex items-center gap-1">
                       Máx:
-                      {!readOnly ? (
+                      {!lockStructure ? (
                         <select
                           value={c.maxDice}
                           onChange={(e) => {
@@ -300,11 +336,11 @@ export const RisusSheet: React.FC<RisusSheetProps> = ({
                       <button
                         type="button"
                         onClick={() =>
-                          update({
-                            cliches: cliches.map((x) =>
+                          updateClichesInPlayOrEdit(
+                            cliches.map((x) =>
                               x.id === c.id ? { ...x, currentDice: Math.max(0, x.currentDice - 1) } : x
-                            ),
-                          })
+                            )
+                          )
                         }
                         className="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-red-300 flex items-center justify-center"
                         title="Perder 1 dado (dano em disputa / pump)"
@@ -313,17 +349,18 @@ export const RisusSheet: React.FC<RisusSheetProps> = ({
                       </button>
                       <button
                         type="button"
+                        disabled={c.currentDice >= c.maxDice}
                         onClick={() =>
-                          update({
-                            cliches: cliches.map((x) =>
+                          updateClichesInPlayOrEdit(
+                            cliches.map((x) =>
                               x.id === c.id
                                 ? { ...x, currentDice: Math.min(x.maxDice, x.currentDice + 1) }
                                 : x
-                            ),
-                          })
+                            )
+                          )
                         }
-                        className="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 flex items-center justify-center"
-                        title="Recuperar 1 dado"
+                        className="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-emerald-300 flex items-center justify-center"
+                        title="Recuperar 1 dado (até o máximo)"
                       >
                         <Plus className="w-3.5 h-3.5" />
                       </button>
@@ -341,7 +378,7 @@ export const RisusSheet: React.FC<RisusSheetProps> = ({
                     </button>
                   )}
 
-                  {!readOnly && (
+                  {!lockStructure && (
                     <button
                       type="button"
                       onClick={() =>
@@ -358,8 +395,8 @@ export const RisusSheet: React.FC<RisusSheetProps> = ({
           )}
         </div>
 
-        {/* Searchable Cliché Catalog (filtered by setting) + Custom Cliché */}
-        {!readOnly && (
+        {/* Searchable Cliché Catalog (only in Edit Mode, hidden in Play Mode!) */}
+        {!lockStructure && (
           <div className="rounded-xl bg-[#0b0e14] border border-slate-800 p-3 space-y-2.5">
             <div className="flex items-center gap-2 flex-wrap">
               <div className="relative flex-1 min-w-[160px]">
@@ -479,13 +516,13 @@ export const RisusSheet: React.FC<RisusSheetProps> = ({
                   {!readOnly && (
                     <select
                       value={t.bonus}
-                      onChange={(e) =>
-                        update({
-                          tools: tools.map((x) =>
-                            x.id === t.id ? { ...x, bonus: Number(e.target.value) } : x
-                          ),
-                        })
-                      }
+                      onChange={(e) => {
+                        const nextBonus = Number(e.target.value);
+                        updateToolsInPlayOrEdit(
+                          tools.map((x) => (x.id === t.id ? { ...x, bonus: nextBonus } : x)),
+                          `alterou bônus de "${t.name}" para +${nextBonus}d`
+                        );
+                      }}
                       className="rounded bg-slate-900 border border-slate-700 px-1.5 py-0.5 text-[11px] font-mono text-amber-300"
                       title="Bônus da Ferramenta"
                     >
@@ -513,7 +550,12 @@ export const RisusSheet: React.FC<RisusSheetProps> = ({
                   {!readOnly && (
                     <button
                       type="button"
-                      onClick={() => update({ tools: tools.filter((x) => x.id !== t.id) })}
+                      onClick={() =>
+                        updateToolsInPlayOrEdit(
+                          tools.filter((x) => x.id !== t.id),
+                          `removeu ferramenta "${t.name}"`
+                        )
+                      }
                       className="p-1.5 text-slate-500 hover:text-red-400"
                     >
                       <Trash2 className="w-3.5 h-3.5" />

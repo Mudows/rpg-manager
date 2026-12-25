@@ -1,16 +1,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { GameTable } from '../src/types/index.js';
+import type { GameTable, WorldScenario } from '../src/types/index.js';
 
 interface HostDatabase {
   tables: Record<string, GameTable>;
+  scenarios: Record<string, WorldScenario>;
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const DB_FILE = path.join(DATA_DIR, 'mesa-host.json');
 
 export class HostStore {
-  private db: HostDatabase = { tables: {} };
+  private db: HostDatabase = { tables: {}, scenarios: {} };
 
   constructor() {
     this.load();
@@ -23,10 +24,10 @@ export class HostStore {
       }
       if (fs.existsSync(DB_FILE)) {
         const raw = fs.readFileSync(DB_FILE, 'utf-8');
-        const parsed = JSON.parse(raw) as HostDatabase;
-        if (parsed && typeof parsed.tables === 'object') {
-          let purged = false;
-          const kept: Record<string, GameTable> = {};
+        const parsed = JSON.parse(raw) as Partial<HostDatabase>;
+        const kept: Record<string, GameTable> = {};
+        let purged = false;
+        if (parsed && typeof parsed.tables === 'object' && parsed.tables) {
           for (const [id, table] of Object.entries(parsed.tables)) {
             // Purge non-Risus tables and their sessions as requested
             if (table.systemId !== 'risus') {
@@ -44,15 +45,26 @@ export class HostStore {
               })),
             };
           }
-          this.db = { tables: kept };
-          if (purged) {
-            this.save();
+        }
+        const keptScenarios: Record<string, WorldScenario> = {};
+        if (parsed && typeof parsed.scenarios === 'object' && parsed.scenarios) {
+          for (const [id, sc] of Object.entries(parsed.scenarios)) {
+            keptScenarios[id] = {
+              ...sc,
+              setting: sc.setting || 'medieval',
+              notes: sc.notes || [],
+              npcs: sc.npcs || [],
+            };
           }
+        }
+        this.db = { tables: kept, scenarios: keptScenarios };
+        if (purged) {
+          this.save();
         }
       }
     } catch (err) {
       console.error('[HostStore] Failed to load DB, starting fresh:', err);
-      this.db = { tables: {} };
+      this.db = { tables: {}, scenarios: {} };
     }
   }
 
@@ -93,6 +105,31 @@ export class HostStore {
   public deleteTable(id: string): boolean {
     if (!this.db.tables[id]) return false;
     delete this.db.tables[id];
+    this.save();
+    return true;
+  }
+
+  // --- World Scenarios ---
+
+  public listScenarios(): WorldScenario[] {
+    return Object.values(this.db.scenarios).sort(
+      (a, b) => new Date(b.updatedAt || b.createdAt).getTime() - new Date(a.updatedAt || a.createdAt).getTime()
+    );
+  }
+
+  public getScenarioById(id: string): WorldScenario | undefined {
+    return this.db.scenarios[id];
+  }
+
+  public upsertScenario(scenario: WorldScenario): WorldScenario {
+    this.db.scenarios[scenario.id] = scenario;
+    this.save();
+    return scenario;
+  }
+
+  public deleteScenario(id: string): boolean {
+    if (!this.db.scenarios[id]) return false;
+    delete this.db.scenarios[id];
     this.save();
     return true;
   }

@@ -3,7 +3,12 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
   FileText,
+  Folder,
   FolderOpen,
+  FolderPlus,
+  ChevronRight,
+  ChevronDown,
+  Globe,
   Link2,
   Plus,
   Search,
@@ -24,9 +29,25 @@ interface ObsidianNotesPanelProps {
   characters: CharacterSheet[];
   npcs: NpcRecord[];
   onSaveNotes: (notes: AdventureNote[]) => void;
+  scenarioFolderName?: string;
+  initiallyCollapsedFolders?: string[];
+  defaultNewNoteFolder?: string;
 }
 
-const DEFAULT_FOLDERS = ['Sessão 1', 'Sessão 2', 'NPCs', 'Locais', 'Facções', 'Pistas'];
+interface FolderNode {
+  name: string;
+  path: string;
+  children: FolderNode[];
+  notes: AdventureNote[];
+}
+
+function normalizeFolderPath(raw: string): string {
+  return raw
+    .split('/')
+    .map((seg) => seg.trim())
+    .filter(Boolean)
+    .join('/');
+}
 
 function extractWikiLinks(content: string): string[] {
   const matches = content.matchAll(/\[\[([^\]]+)\]\]/g);
@@ -35,6 +56,13 @@ function extractWikiLinks(content: string): string[] {
 
 function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function countNotesInFolder(node: FolderNode): number {
+  return (
+    node.notes.length +
+    node.children.reduce((acc, child) => acc + countNotesInFolder(child), 0)
+  );
 }
 
 async function compressImageFile(file: File): Promise<string> {
@@ -79,9 +107,26 @@ export const ObsidianNotesPanel: React.FC<ObsidianNotesPanelProps> = ({
   characters,
   npcs,
   onSaveNotes,
+  scenarioFolderName,
+  initiallyCollapsedFolders,
+  defaultNewNoteFolder = 'Campanha/Sessão 1',
 }) => {
   const [selectedNoteId, setSelectedNoteId] = useState<string>(notes[0]?.id || '');
-  const [folderFilter, setFolderFilter] = useState<string>('Todas');
+  const [activeFolder, setActiveFolder] = useState<string>(defaultNewNoteFolder);
+  const [customFolders, setCustomFolders] = useState<string[]>([]);
+  const [showNewFolderInput, setShowNewFolderInput] = useState(false);
+  const [newFolderDraft, setNewFolderDraft] = useState('');
+  const [newFolderParent, setNewFolderParent] = useState('');
+
+  const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>(() => {
+    const init: Record<string, boolean> = {};
+    (initiallyCollapsedFolders || []).forEach((f) => {
+      const norm = normalizeFolderPath(f);
+      if (norm) init[norm] = true;
+    });
+    return init;
+  });
+
   const [search, setSearch] = useState('');
   const [mode, setMode] = useState<'preview' | 'edit'>('preview');
   const [previewModalNote, setPreviewModalNote] = useState<AdventureNote | null>(null);
@@ -90,8 +135,13 @@ export const ObsidianNotesPanel: React.FC<ObsidianNotesPanelProps> = ({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const saveTimerRef = useRef<number | null>(null);
+
+  // Autocomplete states: @Mentions and [[Wikilinks]]
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [mentionStartPos, setMentionStartPos] = useState<number>(0);
+  const [wikiQuery, setWikiQuery] = useState<string | null>(null);
+  const [wikiStartPos, setWikiStartPos] = useState<number>(0);
+  const [autocompleteIndex, setAutocompleteIndex] = useState<number>(0);
 
   // Local editing state prevents async WebSocket echoes from resetting textarea cursor position!
   const [draftTitle, setDraftTitle] = useState('');
@@ -99,7 +149,20 @@ export const ObsidianNotesPanel: React.FC<ObsidianNotesPanelProps> = ({
   const [draftContent, setDraftContent] = useState('');
   const activeIdRef = useRef<string>('');
 
-  // Only characters & NPCs belonging to THIS table/campaign!
+  // Reset initial collapsed folders when switching tables/scenarios
+  useEffect(() => {
+    const init: Record<string, boolean> = {};
+    (initiallyCollapsedFolders || []).forEach((f) => {
+      const norm = normalizeFolderPath(f);
+      if (norm) init[norm] = true;
+    });
+    setCollapsedFolders(init);
+    setCustomFolders([]);
+    setSelectedNoteId(notes[0]?.id || '');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tableId]);
+
+  // Only characters & NPCs belonging to THIS table/scenario!
   const tableEntities = useMemo<TableEntityRef[]>(() => {
     const pcs: TableEntityRef[] = characters.map((c) => ({
       kind: 'pc',
@@ -112,37 +175,148 @@ export const ObsidianNotesPanel: React.FC<ObsidianNotesPanelProps> = ({
       kind: 'npc',
       id: n.id,
       name: n.name,
-      subtitle: `NPC da Campanha`,
+      subtitle: `NPC`,
       npc: n,
     }));
     return [...pcs, ...npcRefs];
   }, [characters, npcs]);
 
-  const mentionMatches = useMemo(() => {
-    if (mentionQuery === null) return [];
-    const q = mentionQuery.toLowerCase();
-    return tableEntities.filter((e) => e.name.toLowerCase().includes(q));
-  }, [mentionQuery, tableEntities]);
-
-  const folders = useMemo(() => {
-    const set = new Set<string>(DEFAULT_FOLDERS);
-    notes.forEach((n) => set.add(n.folder || 'Geral'));
-    return ['Todas', ...Array.from(set)];
-  }, [notes]);
-
-  const filteredNotes = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return notes.filter((n) => {
-      if (folderFilter !== 'Todas' && n.folder !== folderFilter) return false;
-      if (!q) return true;
-      return n.title.toLowerCase().includes(q) || n.content.toLowerCase().includes(q);
-    });
-  }, [notes, folderFilter, search]);
-
   const activeNote = useMemo(
     () => notes.find((n) => n.id === selectedNoteId) || notes[0] || null,
     [notes, selectedNoteId]
   );
+
+  const mentionMatches = useMemo(() => {
+    if (mentionQuery === null) return [];
+    const q = mentionQuery.toLowerCase();
+    return tableEntities.filter((e) => e.name.toLowerCase().includes(q)).slice(0, 8);
+  }, [mentionQuery, tableEntities]);
+
+  const wikiMatches = useMemo(() => {
+    if (wikiQuery === null) return [];
+    const q = wikiQuery.trim().toLowerCase();
+    return notes
+      .filter((n) => n.id !== activeNote?.id)
+      .filter((n) => {
+        if (!q) return true;
+        return (
+          n.title.toLowerCase().includes(q) ||
+          (n.folder || '').toLowerCase().includes(q)
+        );
+      })
+      .slice(0, 8);
+  }, [wikiQuery, notes, activeNote?.id]);
+
+  const wikiHasExactMatch = useMemo(() => {
+    if (wikiQuery === null || !wikiQuery.trim()) return true;
+    const q = wikiQuery.trim().toLowerCase();
+    return notes.some((n) => n.title.toLowerCase() === q);
+  }, [wikiQuery, notes]);
+
+  const allFolderPaths = useMemo(() => {
+    const set = new Set<string>();
+    notes.forEach((n) => {
+      const norm = normalizeFolderPath(n.folder || 'Geral');
+      if (norm) set.add(norm);
+    });
+    customFolders.forEach((f) => {
+      const norm = normalizeFolderPath(f);
+      if (norm) set.add(norm);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  }, [notes, customFolders]);
+
+  const filteredNotes = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return notes;
+    return notes.filter(
+      (n) =>
+        n.title.toLowerCase().includes(q) ||
+        n.content.toLowerCase().includes(q) ||
+        (n.folder || '').toLowerCase().includes(q)
+    );
+  }, [notes, search]);
+
+  // Build hierarchical directory tree from folder paths
+  const folderTree = useMemo<FolderNode[]>(() => {
+    const rootMap = new Map<string, FolderNode>();
+
+    function ensurePath(fullPath: string): FolderNode {
+      const parts = normalizeFolderPath(fullPath || 'Geral').split('/').filter(Boolean);
+      const safeParts = parts.length > 0 ? parts : ['Geral'];
+      let currentLevel = rootMap;
+      let currentPath = '';
+      let node!: FolderNode;
+
+      for (const part of safeParts) {
+        currentPath = currentPath ? `${currentPath}/${part}` : part;
+        let existing = currentLevel.get(part);
+        if (!existing) {
+          existing = {
+            name: part,
+            path: currentPath,
+            children: [],
+            notes: [],
+          };
+          currentLevel.set(part, existing);
+        }
+        node = existing;
+        // Build a temporary map from children for next segment
+        const childMap = new Map<string, FolderNode>();
+        for (const ch of existing.children) childMap.set(ch.name, ch);
+        currentLevel = new Proxy(childMap, {
+          get(target, prop) {
+            if (prop === 'set') {
+              return (key: string, val: FolderNode) => {
+                if (!target.has(key)) {
+                  existing!.children.push(val);
+                }
+                return target.set(key, val);
+              };
+            }
+            const value = Reflect.get(target, prop);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+      }
+      return node;
+    }
+
+    // Add custom folders when not searching
+    if (!search.trim()) {
+      for (const cf of customFolders) {
+        if (normalizeFolderPath(cf)) {
+          ensurePath(cf);
+        }
+      }
+    }
+
+    // Add filtered notes
+    for (const note of filteredNotes) {
+      const targetFolder = ensurePath(note.folder || 'Geral');
+      targetFolder.notes.push(note);
+    }
+
+    const normScenarioRoot = scenarioFolderName ? normalizeFolderPath(scenarioFolderName) : '';
+
+    function sortNodes(list: FolderNode[], isRoot: boolean): FolderNode[] {
+      return list
+        .map((n) => ({
+          ...n,
+          children: sortNodes(n.children, false),
+          notes: [...n.notes].sort((a, b) => a.title.localeCompare(b.title, 'pt-BR')),
+        }))
+        .sort((a, b) => {
+          if (isRoot && normScenarioRoot) {
+            if (a.path === normScenarioRoot) return -1;
+            if (b.path === normScenarioRoot) return 1;
+          }
+          return a.name.localeCompare(b.name, 'pt-BR');
+        });
+    }
+
+    return sortNodes(Array.from(rootMap.values()), true);
+  }, [filteredNotes, customFolders, search, scenarioFolderName]);
 
   // Sync local draft ONLY when switching to a different note (never on own WS echo!)
   useEffect(() => {
@@ -202,22 +376,61 @@ export const ObsidianNotesPanel: React.FC<ObsidianNotesPanelProps> = ({
     );
   }, [notes, activeNote]);
 
+  function expandPathAndAncestors(folderPath: string) {
+    const parts = normalizeFolderPath(folderPath).split('/').filter(Boolean);
+    if (parts.length === 0) return;
+    setCollapsedFolders((prev) => {
+      const next = { ...prev };
+      let acc = '';
+      for (const p of parts) {
+        acc = acc ? `${acc}/${p}` : p;
+        next[acc] = false;
+      }
+      return next;
+    });
+  }
+
   function createNote(title = 'Nova Nota', folder?: string) {
     const now = new Date().toISOString();
+    const targetFolder = normalizeFolderPath(folder || activeFolder || defaultNewNoteFolder) || 'Geral';
     const newNote: AdventureNote = {
       id: `note_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
       tableId,
       title,
-      folder: folder || (folderFilter !== 'Todas' ? folderFilter : 'Sessão 1'),
-      content: `# ${title}\n\nEscreva em **Markdown completo**.\n\n- [ ] Tarefa clicável no modo leitura\n- Use \`[[Outra Nota]]\` para linkar notas e \`@\` para citar personagens da mesa.`,
+      folder: targetFolder,
+      content: `# ${title}\n\nEscreva em **Markdown completo**.\n\n- [ ] Tarefa clicável no modo leitura\n- Use \`[[\` para buscar e linkar notas e \`@\` para citar personagens.`,
       tags: [],
       updatedAt: now,
     };
     const next = [newNote, ...notes];
     onSaveNotes(next);
     setSelectedNoteId(newNote.id);
+    setActiveFolder(targetFolder);
+    expandPathAndAncestors(targetFolder);
     setMode('edit');
     return newNote;
+  }
+
+  function handleCreateFolder(e: React.FormEvent) {
+    e.preventDefault();
+    const cleanName = normalizeFolderPath(newFolderDraft);
+    if (!cleanName) return;
+    const fullPath = newFolderParent ? normalizeFolderPath(`${newFolderParent}/${cleanName}`) : cleanName;
+    if (!customFolders.includes(fullPath)) {
+      setCustomFolders((prev) => [...prev, fullPath]);
+    }
+    setActiveFolder(fullPath);
+    expandPathAndAncestors(fullPath);
+    setNewFolderDraft('');
+    setNewFolderParent('');
+    setShowNewFolderInput(false);
+  }
+
+  function toggleFolder(path: string) {
+    setCollapsedFolders((prev) => ({
+      ...prev,
+      [path]: !prev[path],
+    }));
   }
 
   function updateNoteById(noteId: string, patch: Partial<AdventureNote>) {
@@ -236,7 +449,7 @@ export const ObsidianNotesPanel: React.FC<ObsidianNotesPanelProps> = ({
       activeNote.id,
       {
         title: patch.title ?? draftTitle,
-        folder: patch.folder ?? draftFolder,
+        folder: patch.folder !== undefined ? normalizeFolderPath(patch.folder) || 'Geral' : normalizeFolderPath(draftFolder) || 'Geral',
         content: patch.content ?? draftContent,
       },
       immediate
@@ -254,13 +467,29 @@ export const ObsidianNotesPanel: React.FC<ObsidianNotesPanelProps> = ({
   function handleEditorChange(val: string, cursorPos: number) {
     updateActiveNote({ content: val });
     const before = val.slice(0, cursorPos);
-    const match = before.match(/(?:^|\s)@([^\s@\n]*)$/);
-    if (match) {
-      setMentionQuery(match[1]);
-      setMentionStartPos(cursorPos - match[1].length - 1);
-    } else {
+
+    // 1) Check [[Wikilink]] autocomplete first
+    const wikiMatch = before.match(/\[\[([^\]\n]*)$/);
+    if (wikiMatch) {
+      setWikiQuery(wikiMatch[1]);
+      setWikiStartPos(cursorPos - wikiMatch[1].length - 2);
       setMentionQuery(null);
+      setAutocompleteIndex(0);
+      return;
     }
+
+    // 2) Check @Mention autocomplete
+    const mentionMatch = before.match(/(?:^|\s)@([^\s@\n]*)$/);
+    if (mentionMatch) {
+      setMentionQuery(mentionMatch[1]);
+      setMentionStartPos(cursorPos - mentionMatch[1].length - 1);
+      setWikiQuery(null);
+      setAutocompleteIndex(0);
+      return;
+    }
+
+    setWikiQuery(null);
+    setMentionQuery(null);
   }
 
   function insertMention(entity: TableEntityRef) {
@@ -280,6 +509,92 @@ export const ObsidianNotesPanel: React.FC<ObsidianNotesPanelProps> = ({
         el.setSelectionRange(pos, pos);
       }
     }, 0);
+  }
+
+  function insertWikiLink(noteTitle: string) {
+    if (!activeNote) return;
+    const el = textareaRef.current;
+    const cursor = el ? el.selectionStart : draftContent.length;
+    const before = draftContent.slice(0, wikiStartPos);
+    let after = draftContent.slice(cursor);
+    // Avoid duplicating closing brackets if already present right after cursor
+    if (after.startsWith(']]')) {
+      after = after.slice(2);
+    }
+    const token = `[[${noteTitle.trim()}]]`;
+    const nextContent = `${before}${token}${after}`;
+    updateActiveNote({ content: nextContent }, true);
+    setWikiQuery(null);
+    setTimeout(() => {
+      if (el) {
+        const pos = before.length + token.length;
+        el.focus();
+        el.setSelectionRange(pos, pos);
+      }
+    }, 0);
+  }
+
+  function handleEditorKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+    // Keyboard navigation for [[Wikilink]] dropdown
+    if (wikiQuery !== null) {
+      const canCreate = Boolean(wikiQuery.trim()) && !wikiHasExactMatch;
+      const totalItems = wikiMatches.length + (canCreate ? 1 : 0);
+
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setWikiQuery(null);
+        return;
+      }
+      if (totalItems > 0) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          setAutocompleteIndex((prev) => (prev + 1) % totalItems);
+          return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          setAutocompleteIndex((prev) => (prev - 1 + totalItems) % totalItems);
+          return;
+        }
+        if (e.key === 'Enter' || e.key === 'Tab') {
+          e.preventDefault();
+          if (autocompleteIndex < wikiMatches.length) {
+            insertWikiLink(wikiMatches[autocompleteIndex].title);
+          } else if (canCreate) {
+            insertWikiLink(wikiQuery.trim());
+          }
+          return;
+        }
+      }
+    }
+
+    // Keyboard navigation for @Mention dropdown
+    if (mentionQuery !== null) {
+      const totalItems = mentionMatches.length;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setMentionQuery(null);
+        return;
+      }
+      if (totalItems > 0) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          setAutocompleteIndex((prev) => (prev + 1) % totalItems);
+          return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          setAutocompleteIndex((prev) => (prev - 1 + totalItems) % totalItems);
+          return;
+        }
+        if (e.key === 'Enter' || e.key === 'Tab') {
+          e.preventDefault();
+          const chosen = mentionMatches[autocompleteIndex] || mentionMatches[0];
+          if (chosen) insertMention(chosen);
+          return;
+        }
+      }
+    }
   }
 
   function insertSnippet(snippet: string) {
@@ -329,7 +644,7 @@ export const ObsidianNotesPanel: React.FC<ObsidianNotesPanelProps> = ({
     if (target) {
       setPreviewModalNote(target);
     } else {
-      const created = createNote(linkTitle, 'Geral');
+      const created = createNote(linkTitle, activeFolder || defaultNewNoteFolder);
       setPreviewModalNote(null);
       setSelectedNoteId(created.id);
     }
@@ -342,14 +657,17 @@ export const ObsidianNotesPanel: React.FC<ObsidianNotesPanelProps> = ({
     const target = notes.find((n) => n.id === noteId);
     if (!target) return;
     let currentIdx = -1;
-    const updatedContent = target.content.replace(/^(\s*[-*+]\s+)\[([ xX])\]/gm, (full, prefix: string, state: string) => {
-      currentIdx += 1;
-      if (currentIdx === checkboxIndex) {
-        const nextMark = state.trim().toLowerCase() === 'x' ? ' ' : 'x';
-        return `${prefix}[${nextMark}]`;
+    const updatedContent = target.content.replace(
+      /^(\s*[-*+]\s+)\[([ xX])\]/gm,
+      (full, prefix: string, state: string) => {
+        currentIdx += 1;
+        if (currentIdx === checkboxIndex) {
+          const nextMark = state.trim().toLowerCase() === 'x' ? ' ' : 'x';
+          return `${prefix}[${nextMark}]`;
+        }
+        return full;
       }
-      return full;
-    });
+    );
     updateNoteById(noteId, { content: updatedContent });
     if (activeNote?.id === noteId) {
       setDraftContent(updatedContent);
@@ -389,12 +707,10 @@ export const ObsidianNotesPanel: React.FC<ObsidianNotesPanelProps> = ({
     if (patterns.length === 0) return out;
     const combinedRegex = new RegExp(`(${patterns.join('|')})`, 'gi');
 
-    // Single pass: never re-processes already-inserted markdown links!
     out = out.replace(combinedRegex, (matched) => {
       const stripped = matched.replace(/^@"?|"?$/g, '').toLowerCase();
       const ent = byLower.get(stripped);
       if (!ent) return matched;
-      // Display ONLY the clean character name (no @ symbol, no raw markdown artifacts!)
       return `[${ent.name}](mention://${encodeURIComponent(ent.id)})`;
     });
 
@@ -463,7 +779,7 @@ export const ObsidianNotesPanel: React.FC<ObsidianNotesPanelProps> = ({
                         ? 'bg-sky-500/15 border-sky-500/40 text-sky-300 hover:bg-sky-500/25'
                         : 'bg-purple-500/15 border-purple-500/40 text-purple-300 hover:bg-purple-500/25'
                     }`}
-                    title={ent?.subtitle || 'Personagem da mesa'}
+                    title={ent?.subtitle || 'Personagem'}
                   >
                     {ent?.kind === 'pc' ? <User className="w-3 h-3" /> : <Sparkles className="w-3 h-3" />}
                     {children}
@@ -485,6 +801,103 @@ export const ObsidianNotesPanel: React.FC<ObsidianNotesPanelProps> = ({
         >
           {processed}
         </ReactMarkdown>
+      </div>
+    );
+  }
+
+  const normScenarioRoot = scenarioFolderName ? normalizeFolderPath(scenarioFolderName) : '';
+
+  function renderFolderNode(node: FolderNode, depth = 0): React.ReactNode {
+    const isSearching = Boolean(search.trim());
+    const isCollapsed = !isSearching && Boolean(collapsedFolders[node.path]);
+    const isScenarioRoot = Boolean(normScenarioRoot && node.path === normScenarioRoot);
+    const totalNotes = countNotesInFolder(node);
+    const isActiveFolder = normalizeFolderPath(activeFolder) === node.path;
+
+    return (
+      <div key={node.path} className="select-none">
+        <div
+          className={`group flex items-center justify-between gap-1 rounded-lg px-1.5 py-1 transition-colors cursor-pointer ${
+            isScenarioRoot
+              ? 'bg-indigo-500/10 border border-indigo-500/25 text-indigo-200 hover:bg-indigo-500/15 mb-0.5'
+              : isActiveFolder
+              ? 'bg-slate-800/80 text-amber-200'
+              : 'hover:bg-slate-800/50 text-slate-300'
+          }`}
+          style={{ paddingLeft: `${depth * 12 + 6}px` }}
+          onClick={() => {
+            setActiveFolder(node.path);
+            toggleFolder(node.path);
+          }}
+        >
+          <div className="flex items-center gap-1.5 min-w-0 flex-1">
+            {isCollapsed ? (
+              <ChevronRight className="w-3.5 h-3.5 shrink-0 text-slate-500" />
+            ) : (
+              <ChevronDown className="w-3.5 h-3.5 shrink-0 text-slate-500" />
+            )}
+            {isScenarioRoot ? (
+              <Globe className="w-3.5 h-3.5 shrink-0 text-indigo-400" />
+            ) : isCollapsed ? (
+              <Folder className="w-3.5 h-3.5 shrink-0 text-amber-400/80" />
+            ) : (
+              <FolderOpen className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+            )}
+            <span className="text-xs font-semibold truncate">{node.name}</span>
+            <span className="text-[10px] text-slate-500 font-mono shrink-0">{totalNotes}</span>
+          </div>
+
+          <div
+            className="flex items-center gap-0.5 opacity-60 group-hover:opacity-100 shrink-0"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setNewFolderParent(node.path);
+                setNewFolderDraft('');
+                setShowNewFolderInput(true);
+              }}
+              className="p-1 rounded hover:bg-slate-700 text-slate-400 hover:text-amber-300"
+              title={`Nova subpasta em ${node.path}`}
+            >
+              <FolderPlus className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => createNote('Nova Nota', node.path)}
+              className="p-1 rounded hover:bg-slate-700 text-slate-400 hover:text-amber-300"
+              title={`Nova nota em ${node.path}`}
+            >
+              <Plus className="w-3 h-3" />
+            </button>
+          </div>
+        </div>
+
+        {!isCollapsed && (
+          <div className="mt-0.5 space-y-0.5">
+            {node.children.map((child) => renderFolderNode(child, depth + 1))}
+            {node.notes.map((n) => (
+              <button
+                key={n.id}
+                type="button"
+                onClick={() => {
+                  setSelectedNoteId(n.id);
+                  setActiveFolder(normalizeFolderPath(n.folder || 'Geral'));
+                }}
+                style={{ paddingLeft: `${(depth + 1) * 12 + 12}px` }}
+                className={`w-full text-left rounded-lg pr-2 py-1.5 transition-colors flex items-center gap-1.5 ${
+                  activeNote?.id === n.id
+                    ? 'bg-amber-500/15 border border-amber-500/40 text-amber-200 font-semibold'
+                    : 'hover:bg-slate-800/60 text-slate-300 border border-transparent'
+                }`}
+              >
+                <FileText className="w-3.5 h-3.5 shrink-0 opacity-70" />
+                <span className="text-xs truncate">{n.title}</span>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
     );
   }
@@ -513,61 +926,79 @@ export const ObsidianNotesPanel: React.FC<ObsidianNotesPanelProps> = ({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Buscar nota, [[link]] ou @personagem..."
+              placeholder="Buscar nota, pasta, [[link]] ou @personagem..."
               className="w-full rounded-lg bg-[#0b0e14] border border-slate-700 pl-8 pr-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-amber-500"
             />
           </div>
-          <select
-            value={folderFilter}
-            onChange={(e) => setFolderFilter(e.target.value)}
-            className="rounded-lg bg-[#0b0e14] border border-slate-700 px-2 py-1.5 text-xs text-slate-200"
-          >
-            {folders.map((f) => (
-              <option key={f} value={f}>
-                {f}
-              </option>
-            ))}
-          </select>
         </div>
 
-        <button
-          type="button"
-          onClick={() => createNote()}
-          className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center gap-1"
-        >
-          <Plus className="w-3.5 h-3.5" /> Nova Nota
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              setNewFolderParent('');
+              setNewFolderDraft('');
+              setShowNewFolderInput((v) => !v);
+            }}
+            className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-xs flex items-center gap-1"
+            title="Criar pasta ou subpasta (use / para subpastas)"
+          >
+            <FolderPlus className="w-3.5 h-3.5 text-amber-400" /> Pasta
+          </button>
+          <button
+            type="button"
+            onClick={() => createNote()}
+            className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center gap-1"
+          >
+            <Plus className="w-3.5 h-3.5" /> Nova Nota
+          </button>
+        </div>
       </div>
+
+      {/* Inline New Folder Creator */}
+      {showNewFolderInput && (
+        <form
+          onSubmit={handleCreateFolder}
+          className="flex flex-wrap items-center gap-2 rounded-xl bg-[#111620] border border-amber-500/35 px-3 py-2"
+        >
+          <FolderPlus className="w-4 h-4 text-amber-400 shrink-0" />
+          {newFolderParent && (
+            <span className="text-[11px] font-mono text-slate-400 bg-slate-900 px-2 py-0.5 rounded border border-slate-800">
+              {newFolderParent}/
+            </span>
+          )}
+          <input
+            type="text"
+            autoFocus
+            value={newFolderDraft}
+            onChange={(e) => setNewFolderDraft(e.target.value)}
+            placeholder={newFolderParent ? 'Nome da subpasta...' : 'Ex: Campanha/Sessão 2 ou Locais/Tavernas'}
+            className="flex-1 min-w-[160px] rounded-lg bg-[#0b0e14] border border-slate-700 px-2.5 py-1 text-xs text-white focus:outline-none focus:border-amber-500"
+          />
+          <button
+            type="submit"
+            className="px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs"
+          >
+            Criar Pasta
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowNewFolderInput(false)}
+            className="p-1 text-slate-400 hover:text-white"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </form>
+      )}
 
       {/* Main Split */}
       <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-3 min-h-0">
-        {/* Sidebar list */}
-        <div className="lg:col-span-4 rounded-xl bg-[#0b0e14] border border-slate-800 p-2 overflow-y-auto max-h-48 lg:max-h-none space-y-1">
-          {filteredNotes.length === 0 ? (
+        {/* Sidebar Directory Tree */}
+        <div className="lg:col-span-4 rounded-xl bg-[#0b0e14] border border-slate-800 p-2 overflow-y-auto max-h-56 lg:max-h-none space-y-1">
+          {folderTree.length === 0 ? (
             <div className="text-center py-6 text-xs text-slate-500">Nenhuma nota encontrada.</div>
           ) : (
-            filteredNotes.map((n) => (
-              <button
-                key={n.id}
-                type="button"
-                onClick={() => setSelectedNoteId(n.id)}
-                className={`w-full text-left rounded-lg px-2.5 py-2 transition-colors flex items-start justify-between gap-2 ${
-                  activeNote?.id === n.id
-                    ? 'bg-amber-500/15 border border-amber-500/40 text-amber-200'
-                    : 'hover:bg-slate-800/70 text-slate-300 border border-transparent'
-                }`}
-              >
-                <div className="min-w-0">
-                  <div className="text-xs font-semibold truncate flex items-center gap-1.5">
-                    <FileText className="w-3.5 h-3.5 shrink-0 opacity-70" />
-                    {n.title}
-                  </div>
-                  <div className="text-[10px] text-slate-500 flex items-center gap-1 mt-0.5">
-                    <FolderOpen className="w-2.5 h-2.5" /> {n.folder}
-                  </div>
-                </div>
-              </button>
-            ))
+            folderTree.map((rootNode) => renderFolderNode(rootNode, 0))
           )}
         </div>
 
@@ -586,12 +1017,19 @@ export const ObsidianNotesPanel: React.FC<ObsidianNotesPanelProps> = ({
                   />
                   <input
                     type="text"
+                    list={`folders_${tableId}`}
                     value={draftFolder}
                     onChange={(e) => updateActiveNote({ folder: e.target.value })}
                     onBlur={() => updateActiveNote({}, true)}
-                    placeholder="Pasta / Sessão"
-                    className="w-24 rounded bg-slate-900 border border-slate-700 px-2 py-0.5 text-[11px] text-slate-300"
+                    placeholder="Pasta / Subpasta"
+                    title="Caminho da pasta (use / para subpastas)"
+                    className="w-36 sm:w-44 rounded bg-slate-900 border border-slate-700 px-2 py-0.5 text-[11px] text-slate-300 font-mono"
                   />
+                  <datalist id={`folders_${tableId}`}>
+                    {allFolderPaths.map((f) => (
+                      <option key={f} value={f} />
+                    ))}
+                  </datalist>
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
                   <button
@@ -626,7 +1064,6 @@ export const ObsidianNotesPanel: React.FC<ObsidianNotesPanelProps> = ({
                     { label: 'Lista', title: 'Lista', snip: '\n- Item 1\n- Item 2\n' },
                     { label: 'Check', title: 'Checklist clicável', snip: '\n- [ ] Tarefa\n' },
                     { label: 'Tabela', title: 'Tabela Markdown', snip: '\n| Coluna 1 | Coluna 2 |\n| --- | --- |\n| Valor | Valor |\n' },
-                    { label: '[[Nota]]', title: 'Link para Nota', snip: '[[Nome da Nota]]' },
                   ].map((b) => (
                     <button
                       key={b.label}
@@ -640,6 +1077,22 @@ export const ObsidianNotesPanel: React.FC<ObsidianNotesPanelProps> = ({
                   ))}
                   <button
                     type="button"
+                    onClick={() => {
+                      const el = textareaRef.current;
+                      const pos = el ? el.selectionStart : draftContent.length;
+                      insertSnippet('[[');
+                      setWikiStartPos(pos);
+                      setWikiQuery('');
+                      setMentionQuery(null);
+                      setAutocompleteIndex(0);
+                    }}
+                    className="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 font-semibold flex items-center gap-1"
+                    title="Mencionar e linkar outra nota ([[)"
+                  >
+                    <Link2 className="w-3 h-3" /> [[Nota]]
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => fileInputRef.current?.click()}
                     className="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 font-semibold flex items-center gap-1"
                     title="Inserir imagem do dispositivo (ou cole com Ctrl+V)"
@@ -649,12 +1102,16 @@ export const ObsidianNotesPanel: React.FC<ObsidianNotesPanelProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      const el = textareaRef.current;
+                      const pos = el ? el.selectionStart : draftContent.length;
                       insertSnippet('@');
+                      setMentionStartPos(pos);
                       setMentionQuery('');
-                      setMentionStartPos(textareaRef.current?.selectionStart || draftContent.length);
+                      setWikiQuery(null);
+                      setAutocompleteIndex(0);
                     }}
                     className="px-2 py-0.5 rounded bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 font-semibold flex items-center gap-1"
-                    title="Mencionar PJ ou NPC da mesa"
+                    title="Mencionar PJ ou NPC"
                   >
                     <AtSign className="w-3 h-3" /> Personagem
                   </button>
@@ -668,32 +1125,109 @@ export const ObsidianNotesPanel: React.FC<ObsidianNotesPanelProps> = ({
                       ref={textareaRef}
                       value={draftContent}
                       onChange={(e) => handleEditorChange(e.target.value, e.target.selectionStart)}
+                      onKeyDown={handleEditorKeyDown}
                       onBlur={() => updateActiveNote({}, true)}
                       onPaste={handlePaste}
-                      placeholder="Markdown completo suportado! Cole imagens com Ctrl+V, use [[Outra Nota]] ou @Personagem..."
+                      placeholder="Markdown completo suportado! Digite [[ para linkar outra nota, @ para mencionar personagens ou cole imagens com Ctrl+V..."
                       className="w-full h-full min-h-[220px] bg-transparent text-xs font-mono text-slate-200 focus:outline-none resize-none leading-relaxed"
                     />
 
-                    {/* @Mention Autocomplete Dropdown (only table PCs & NPCs) */}
+                    {/* [[Wikilink]] Autocomplete Dropdown */}
+                    {wikiQuery !== null && (
+                      <div className="absolute bottom-4 left-4 right-4 max-w-sm rounded-xl bg-[#151a26] border border-amber-500/50 shadow-2xl p-1.5 z-20 space-y-0.5">
+                        <div className="px-2 py-1 text-[10px] font-bold uppercase text-amber-400 flex items-center justify-between">
+                          <span className="flex items-center gap-1">
+                            <Link2 className="w-3 h-3" /> Mencionar Nota (↑↓ Enter)
+                          </span>
+                          <button type="button" onClick={() => setWikiQuery(null)}>
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+
+                        {wikiMatches.length === 0 && !wikiQuery.trim() ? (
+                          <div className="px-2 py-2 text-[11px] text-slate-500">
+                            Nenhuma outra nota disponível. Digite um nome para criar um link.
+                          </div>
+                        ) : (
+                          <>
+                            {wikiMatches.map((noteItem, idx) => (
+                              <button
+                                key={noteItem.id}
+                                type="button"
+                                onMouseDown={(e) => {
+                                  e.preventDefault();
+                                  insertWikiLink(noteItem.title);
+                                }}
+                                onMouseEnter={() => setAutocompleteIndex(idx)}
+                                className={`w-full text-left px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-xs transition-colors ${
+                                  autocompleteIndex === idx
+                                    ? 'bg-amber-500/20 text-amber-200'
+                                    : 'hover:bg-amber-500/10 text-slate-200'
+                                }`}
+                              >
+                                <span className="font-semibold truncate flex items-center gap-1.5">
+                                  <FileText className="w-3 h-3 shrink-0 text-amber-400/80" />
+                                  {noteItem.title}
+                                </span>
+                                <span className="text-[10px] text-slate-400 font-mono truncate max-w-[140px] shrink-0">
+                                  {noteItem.folder || 'Geral'}
+                                </span>
+                              </button>
+                            ))}
+
+                            {wikiQuery.trim() && !wikiHasExactMatch && (
+                              <button
+                                type="button"
+                                onMouseDown={(e) => {
+                                  e.preventDefault();
+                                  insertWikiLink(wikiQuery.trim());
+                                }}
+                                onMouseEnter={() => setAutocompleteIndex(wikiMatches.length)}
+                                className={`w-full text-left px-2.5 py-1.5 rounded-lg flex items-center gap-1.5 text-xs border-t border-slate-800 mt-1 pt-1.5 ${
+                                  autocompleteIndex === wikiMatches.length
+                                    ? 'bg-amber-500/20 text-amber-200'
+                                    : 'hover:bg-amber-500/10 text-slate-300'
+                                }`}
+                              >
+                                <Plus className="w-3 h-3 text-amber-400 shrink-0" />
+                                <span className="truncate">
+                                  Criar link <strong className="text-amber-300">[[{wikiQuery.trim()}]]</strong>
+                                </span>
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    )}
+
+                    {/* @Mention Autocomplete Dropdown (only table/scenario PCs & NPCs) */}
                     {mentionQuery !== null && (
                       <div className="absolute bottom-4 left-4 right-4 max-w-xs rounded-xl bg-[#151a26] border border-sky-500/50 shadow-2xl p-1.5 z-20 space-y-0.5">
                         <div className="px-2 py-1 text-[10px] font-bold uppercase text-sky-400 flex items-center justify-between">
-                          <span>Personagens & NPCs da Mesa</span>
+                          <span>Personagens & NPCs (↑↓ Enter)</span>
                           <button type="button" onClick={() => setMentionQuery(null)}>
                             <X className="w-3 h-3" />
                           </button>
                         </div>
                         {mentionMatches.length === 0 ? (
                           <div className="px-2 py-2 text-[11px] text-slate-500">
-                            Nenhum PJ ou NPC encontrado nesta mesa.
+                            Nenhum PJ ou NPC encontrado.
                           </div>
                         ) : (
-                          mentionMatches.slice(0, 6).map((ent) => (
+                          mentionMatches.map((ent, idx) => (
                             <button
                               key={ent.id}
                               type="button"
-                              onClick={() => insertMention(ent)}
-                              className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-sky-500/15 flex items-center justify-between gap-2 text-xs"
+                              onMouseDown={(e) => {
+                                e.preventDefault();
+                                insertMention(ent);
+                              }}
+                              onMouseEnter={() => setAutocompleteIndex(idx)}
+                              className={`w-full text-left px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-xs transition-colors ${
+                                autocompleteIndex === idx
+                                  ? 'bg-sky-500/20 text-sky-200'
+                                  : 'hover:bg-sky-500/10 text-slate-200'
+                              }`}
                             >
                               <span className="font-bold text-white truncate">{ent.name}</span>
                               <span className="text-[10px] text-slate-400 shrink-0">
@@ -730,7 +1264,7 @@ export const ObsidianNotesPanel: React.FC<ObsidianNotesPanelProps> = ({
             </>
           ) : (
             <div className="flex-1 flex items-center justify-center text-xs text-slate-500">
-              Crie sua primeira nota de preparação de aventura.
+              Crie sua primeira nota de preparação.
             </div>
           )}
         </div>
@@ -756,6 +1290,7 @@ export const ObsidianNotesPanel: React.FC<ObsidianNotesPanelProps> = ({
                   type="button"
                   onClick={() => {
                     setSelectedNoteId(previewModalNote.id);
+                    expandPathAndAncestors(previewModalNote.folder || 'Geral');
                     setPreviewModalNote(null);
                   }}
                   className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-amber-300"
@@ -787,7 +1322,7 @@ export const ObsidianNotesPanel: React.FC<ObsidianNotesPanelProps> = ({
             <div className="flex items-center justify-between px-4 py-3 border-b border-slate-800 bg-[#10131b]">
               <div>
                 <span className="text-[10px] font-bold uppercase text-sky-400">
-                  {previewEntity.kind === 'pc' ? 'Personagem Jogador' : 'NPC da Campanha'}
+                  {previewEntity.kind === 'pc' ? 'Personagem Jogador' : 'NPC'}
                 </span>
                 <h3 className="text-sm font-bold text-white">{previewEntity.name}</h3>
                 <p className="text-[11px] text-slate-400">{previewEntity.subtitle}</p>
@@ -805,7 +1340,10 @@ export const ObsidianNotesPanel: React.FC<ObsidianNotesPanelProps> = ({
                     <div className="flex flex-wrap gap-1.5">
                       {previewEntity.npc.cliches.map((c) => (
                         <span key={c.id} className="px-2 py-1 rounded bg-[#0b0e14] border border-slate-800">
-                          {c.name} <strong className="text-emerald-300 font-mono">({c.currentDice}/{c.maxDice}d)</strong>
+                          {c.name}{' '}
+                          <strong className="text-emerald-300 font-mono">
+                            ({c.currentDice}/{c.maxDice}d)
+                          </strong>
                         </span>
                       ))}
                     </div>
@@ -826,7 +1364,10 @@ export const ObsidianNotesPanel: React.FC<ObsidianNotesPanelProps> = ({
                     <div className="flex flex-wrap gap-1.5">
                       {previewEntity.pc.data.cliches.map((c) => (
                         <span key={c.id} className="px-2 py-1 rounded bg-[#0b0e14] border border-slate-800">
-                          {c.name} <strong className="text-emerald-300 font-mono">({c.currentDice}/{c.maxDice}d)</strong>
+                          {c.name}{' '}
+                          <strong className="text-emerald-300 font-mono">
+                            ({c.currentDice}/{c.maxDice}d)
+                          </strong>
                         </span>
                       ))}
                     </div>

@@ -237,6 +237,39 @@ export interface NpcRecord {
   createdAt: string;
 }
 
+// --- GM Conflict Resolution State ---
+
+export interface ConflictNpcInstance {
+  instanceId: string;
+  templateNpcId: string;
+  label: string; // e.g., "Goblin #1", "Goblin #2"
+  cliches: RisusCliche[];
+  tools: RisusTool[];
+  notes?: string;
+}
+
+export interface ConflictState {
+  title: string;
+  round: number;
+  pcIds: string[]; // References live table.characters by ID
+  npcInstances: ConflictNpcInstance[];
+}
+
+// --- World Scenarios (Standalone Worldbuilding Studio) ---
+
+export interface WorldScenario {
+  id: string;
+  name: string;
+  description: string;
+  setting: CampaignSetting;
+  gmId: string;
+  gmName: string;
+  createdAt: string;
+  updatedAt: string;
+  notes: AdventureNote[];
+  npcs: NpcRecord[];
+}
+
 // --- Table & Room State ---
 
 export interface TableMember {
@@ -257,6 +290,9 @@ export interface GameTable {
   setting: CampaignSetting;
   maxPlayers: number;
   adventureName?: string;
+  sourceScenarioId?: string;
+  sourceScenarioName?: string;
+  scenarioFolderName?: string;
   gmId: string;
   gmName: string;
   createdAt: string;
@@ -268,6 +304,7 @@ export interface GameTable {
   activeSessionId: string | null;
   gmNotes: AdventureNote[];
   npcs: NpcRecord[];
+  conflict?: ConflictState;
 }
 
 // --- WebSocket Protocol ---
@@ -292,6 +329,15 @@ export type WsClientMessage =
   | { type: 'reveal_roll'; tableId: string; sessionId: string; rollId: string }
   | { type: 'set_roll_gm_note'; tableId: string; sessionId: string; eventId: string; note: string }
   | { type: 'upsert_character'; tableId: string; character: CharacterSheet; silent?: boolean }
+  | {
+      type: 'player_play_update';
+      tableId: string;
+      characterId: string;
+      cliches?: RisusCliche[];
+      tools?: RisusTool[];
+      circumstantialBonus?: number;
+      auditSummary?: string; // Logged silently and privately to GM!
+    }
   | { type: 'submit_proposal'; tableId: string; proposal: PendingSheetProposal }
   | { type: 'resolve_proposal'; tableId: string; proposalId: string; decision: 'approved' | 'rejected' }
   | {
@@ -304,6 +350,7 @@ export type WsClientMessage =
     }
   | { type: 'save_gm_notes'; tableId: string; notes: AdventureNote[] }
   | { type: 'save_npcs'; tableId: string; npcs: NpcRecord[] }
+  | { type: 'save_conflict'; tableId: string; conflict: ConflictState }
   | { type: 'ping' };
 
 export type WsServerMessage =

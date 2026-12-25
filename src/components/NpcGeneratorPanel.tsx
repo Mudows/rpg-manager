@@ -1,6 +1,17 @@
 import React, { useState } from 'react';
-import { Shuffle, Trash2, Users, Dices, Edit3 } from 'lucide-react';
-import type { AdventureNote, CampaignSetting, NpcRecord } from '../types';
+import {
+  Shuffle,
+  Trash2,
+  Users,
+  Dices,
+  Edit3,
+  Plus,
+  Minus,
+  Check,
+  X,
+  Wrench,
+} from 'lucide-react';
+import type { AdventureNote, CampaignSetting, NpcRecord, RisusCliche, RisusTool } from '../types';
 import { getSettingDef } from '../systems/risus';
 import { generateSettingAwareNpc } from '../lib/risusGenerator';
 
@@ -29,11 +40,49 @@ export const NpcGeneratorPanel: React.FC<NpcGeneratorPanelProps> = ({
   const [manualCliches, setManualCliches] = useState('');
   const [manualTools, setManualTools] = useState('');
 
+  // Inline NPC Template Editor state
+  const [editingNpcId, setEditingNpcId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState<NpcRecord | null>(null);
+  const [newEditClicheName, setNewEditClicheName] = useState('');
+  const [newEditClicheDice, setNewEditClicheDice] = useState(3);
+  const [newEditToolName, setNewEditToolName] = useState('');
+  const [newEditToolBonus, setNewEditToolBonus] = useState(1);
+
+  function startEditing(npc: NpcRecord) {
+    setEditingNpcId(npc.id);
+    setEditDraft(JSON.parse(JSON.stringify(npc)) as NpcRecord);
+    setNewEditClicheName('');
+    setNewEditToolName('');
+  }
+
+  function saveEdit() {
+    if (!editDraft) return;
+    onSaveNpcs(npcs.map((n) => (n.id === editDraft.id ? editDraft : n)));
+    setEditingNpcId(null);
+    setEditDraft(null);
+  }
+
+  function adjustTemplateCliche(npcId: string, clicheId: string, delta: number) {
+    onSaveNpcs(
+      npcs.map((n) => {
+        if (n.id !== npcId) return n;
+        return {
+          ...n,
+          cliches: n.cliches.map((c) => {
+            if (c.id !== clicheId) return c;
+            const nextMax = Math.max(1, Math.min(6, c.maxDice + delta));
+            return { ...c, maxDice: nextMax, currentDice: nextMax };
+          }),
+        };
+      })
+    );
+  }
+
   function handleCreate(e: React.FormEvent) {
     e.preventDefault();
     if (mode === 'manual') {
       if (!customName.trim()) return;
-      const parsedCliches = manualCliches
+      const parsedCliches: RisusCliche[] = manualCliches
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean)
@@ -50,7 +99,7 @@ export const NpcGeneratorPanel: React.FC<NpcGeneratorPanelProps> = ({
           };
         });
 
-      const parsedTools = manualTools
+      const parsedTools: RisusTool[] = manualTools
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean)
@@ -100,6 +149,10 @@ export const NpcGeneratorPanel: React.FC<NpcGeneratorPanelProps> = ({
 
   function handleDelete(id: string) {
     onSaveNpcs(npcs.filter((n) => n.id !== id));
+    if (editingNpcId === id) {
+      setEditingNpcId(null);
+      setEditDraft(null);
+    }
   }
 
   return (
@@ -112,7 +165,7 @@ export const NpcGeneratorPanel: React.FC<NpcGeneratorPanelProps> = ({
           <div className="flex items-center gap-2">
             <Users className="w-4 h-4 text-amber-400" />
             <h3 className="text-xs font-bold uppercase tracking-wider text-slate-200">
-              NPCs Risus — {settingDef.label}
+              Templates de NPCs Risus — {settingDef.label}
             </h3>
           </div>
           <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[#0b0e14] border border-slate-800">
@@ -176,14 +229,14 @@ export const NpcGeneratorPanel: React.FC<NpcGeneratorPanelProps> = ({
                 type="text"
                 value={manualCliches}
                 onChange={(e) => setManualCliches(e.target.value)}
-                placeholder="Clichês (ex: Guarda 3, Apostador 2)"
+                placeholder="Clichês (ex: Goblin 3, Arqueiro 2)"
                 className="rounded-xl bg-[#0b0e14] border border-slate-700 px-3 py-1.5 text-xs text-white"
               />
               <input
                 type="text"
                 value={manualTools}
                 onChange={(e) => setManualTools(e.target.value)}
-                placeholder="Ferramentas (ex: Espada +1, Lanterna 0)"
+                placeholder="Ferramentas (ex: Arco Curto +1, Adaga 0)"
                 className="rounded-xl bg-[#0b0e14] border border-slate-700 px-3 py-1.5 text-xs text-white"
               />
             </div>
@@ -210,60 +263,354 @@ export const NpcGeneratorPanel: React.FC<NpcGeneratorPanelProps> = ({
       <div className="flex-1 overflow-y-auto space-y-3">
         {npcs.length === 0 ? (
           <div className="text-center py-8 text-xs text-slate-500">
-            Nenhum NPC criado nesta mesa ainda. Cite NPCs nas suas notas digitando <code className="text-sky-300">@</code>!
+            Nenhum NPC criado nesta mesa ainda. Crie templates aqui para reutilizá-los na aba <strong>Conflitos</strong>!
           </div>
         ) : (
-          npcs.map((npc) => (
-            <div
-              key={npc.id}
-              className="rounded-xl bg-[#12161f] border border-slate-800 p-3.5 space-y-2.5"
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <h4 className="text-sm font-bold text-white">{npc.name}</h4>
-                  <p className="text-xs text-slate-300 mt-0.5">{npc.description}</p>
+          npcs.map((npc) => {
+            const isEditing = editingNpcId === npc.id && editDraft;
+
+            if (isEditing && editDraft) {
+              return (
+                <div
+                  key={npc.id}
+                  className="rounded-xl bg-[#12161f] border border-amber-500/50 p-4 space-y-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold uppercase text-amber-400">Editando Template de NPC</span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={saveEdit}
+                        className="px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center gap-1"
+                      >
+                        <Check className="w-3.5 h-3.5" /> Salvar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingNpcId(null);
+                          setEditDraft(null);
+                        }}
+                        className="p-1.5 rounded-lg bg-slate-800 text-slate-400 hover:text-white"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <input
+                      type="text"
+                      value={editDraft.name}
+                      onChange={(e) => setEditDraft({ ...editDraft, name: e.target.value })}
+                      placeholder="Nome do NPC"
+                      className="w-full rounded-lg bg-[#0b0e14] border border-slate-700 px-3 py-1.5 text-sm font-bold text-white"
+                    />
+                    <textarea
+                      rows={2}
+                      value={editDraft.description}
+                      onChange={(e) => setEditDraft({ ...editDraft, description: e.target.value })}
+                      placeholder="Descrição..."
+                      className="w-full rounded-lg bg-[#0b0e14] border border-slate-700 px-3 py-1.5 text-xs text-slate-200"
+                    />
+                  </div>
+
+                  {/* Edit Clichés */}
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-bold uppercase text-slate-400">Clichês</div>
+                    {editDraft.cliches.map((c) => (
+                      <div key={c.id} className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={c.name}
+                          onChange={(e) =>
+                            setEditDraft({
+                              ...editDraft,
+                              cliches: editDraft.cliches.map((x) =>
+                                x.id === c.id ? { ...x, name: e.target.value } : x
+                              ),
+                            })
+                          }
+                          className="flex-1 rounded-lg bg-[#0b0e14] border border-slate-700 px-2.5 py-1 text-xs text-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditDraft({
+                              ...editDraft,
+                              cliches: editDraft.cliches.map((x) =>
+                                x.id === c.id
+                                  ? {
+                                      ...x,
+                                      maxDice: Math.max(1, x.maxDice - 1),
+                                      currentDice: Math.max(1, x.maxDice - 1),
+                                    }
+                                  : x
+                              ),
+                            })
+                          }
+                          className="w-7 h-7 rounded bg-slate-800 hover:bg-slate-700 text-red-300 flex items-center justify-center"
+                        >
+                          <Minus className="w-3 h-3" />
+                        </button>
+                        <span className="w-8 text-center font-mono text-xs font-bold text-amber-300">
+                          {c.maxDice}d
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditDraft({
+                              ...editDraft,
+                              cliches: editDraft.cliches.map((x) =>
+                                x.id === c.id
+                                  ? {
+                                      ...x,
+                                      maxDice: Math.min(6, x.maxDice + 1),
+                                      currentDice: Math.min(6, x.maxDice + 1),
+                                    }
+                                  : x
+                              ),
+                            })
+                          }
+                          className="w-7 h-7 rounded bg-slate-800 hover:bg-slate-700 text-emerald-300 flex items-center justify-center"
+                        >
+                          <Plus className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditDraft({
+                              ...editDraft,
+                              cliches: editDraft.cliches.filter((x) => x.id !== c.id),
+                            })
+                          }
+                          className="p-1 text-slate-500 hover:text-red-400"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                    <div className="flex gap-1.5 pt-1">
+                      <input
+                        type="text"
+                        value={newEditClicheName}
+                        onChange={(e) => setNewEditClicheName(e.target.value)}
+                        placeholder="Novo Clichê..."
+                        className="flex-1 rounded-lg bg-[#0b0e14] border border-slate-700 px-2.5 py-1 text-xs text-white"
+                      />
+                      <select
+                        value={newEditClicheDice}
+                        onChange={(e) => setNewEditClicheDice(Number(e.target.value))}
+                        className="rounded-lg bg-[#0b0e14] border border-slate-700 px-2 py-1 text-xs font-mono text-amber-300"
+                      >
+                        {[1, 2, 3, 4, 5, 6].map((d) => (
+                          <option key={d} value={d}>
+                            {d}d
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!newEditClicheName.trim()) return;
+                          setEditDraft({
+                            ...editDraft,
+                            cliches: [
+                              ...editDraft.cliches,
+                              {
+                                id: `cl_${Date.now()}`,
+                                name: newEditClicheName.trim(),
+                                maxDice: newEditClicheDice,
+                                currentDice: newEditClicheDice,
+                                primary: editDraft.cliches.length === 0,
+                              },
+                            ],
+                          });
+                          setNewEditClicheName('');
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-bold"
+                      >
+                        + Clichê
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Edit Tools */}
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-bold uppercase text-slate-400 flex items-center gap-1">
+                      <Wrench className="w-3 h-3 text-amber-400" /> Ferramentas
+                    </div>
+                    {editDraft.tools.map((t) => (
+                      <div key={t.id} className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={t.name}
+                          onChange={(e) =>
+                            setEditDraft({
+                              ...editDraft,
+                              tools: editDraft.tools.map((x) =>
+                                x.id === t.id ? { ...x, name: e.target.value } : x
+                              ),
+                            })
+                          }
+                          className="flex-1 rounded-lg bg-[#0b0e14] border border-slate-700 px-2.5 py-1 text-xs text-white"
+                        />
+                        <select
+                          value={t.bonus}
+                          onChange={(e) =>
+                            setEditDraft({
+                              ...editDraft,
+                              tools: editDraft.tools.map((x) =>
+                                x.id === t.id ? { ...x, bonus: Number(e.target.value) } : x
+                              ),
+                            })
+                          }
+                          className="rounded-lg bg-[#0b0e14] border border-slate-700 px-2 py-1 text-xs font-mono text-amber-300"
+                        >
+                          {[0, 1, 2, 3, 4].map((b) => (
+                            <option key={b} value={b}>
+                              +{b}d
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditDraft({
+                              ...editDraft,
+                              tools: editDraft.tools.filter((x) => x.id !== t.id),
+                            })
+                          }
+                          className="p-1 text-slate-500 hover:text-red-400"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                    <div className="flex gap-1.5 pt-1">
+                      <input
+                        type="text"
+                        value={newEditToolName}
+                        onChange={(e) => setNewEditToolName(e.target.value)}
+                        placeholder="Nova Ferramenta..."
+                        className="flex-1 rounded-lg bg-[#0b0e14] border border-slate-700 px-2.5 py-1 text-xs text-white"
+                      />
+                      <select
+                        value={newEditToolBonus}
+                        onChange={(e) => setNewEditToolBonus(Number(e.target.value))}
+                        className="rounded-lg bg-[#0b0e14] border border-slate-700 px-2 py-1 text-xs font-mono text-amber-300"
+                      >
+                        {[0, 1, 2, 3, 4].map((b) => (
+                          <option key={b} value={b}>
+                            +{b}d
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!newEditToolName.trim()) return;
+                          setEditDraft({
+                            ...editDraft,
+                            tools: [
+                              ...editDraft.tools,
+                              {
+                                id: `tool_${Date.now()}`,
+                                name: newEditToolName.trim(),
+                                bonus: newEditToolBonus,
+                              },
+                            ],
+                          });
+                          setNewEditToolName('');
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-bold"
+                      >
+                        + Item
+                      </button>
+                    </div>
+                  </div>
                 </div>
-                <div className="flex items-center gap-1 shrink-0">
-                  {onRollForNpc && (
+              );
+            }
+
+            return (
+              <div
+                key={npc.id}
+                className="rounded-xl bg-[#12161f] border border-slate-800 p-3.5 space-y-2.5"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <h4 className="text-sm font-bold text-white">{npc.name}</h4>
+                    <p className="text-xs text-slate-300 mt-0.5">{npc.description}</p>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {onRollForNpc && (
+                      <button
+                        type="button"
+                        onClick={() => onRollForNpc(npc)}
+                        className="p-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300"
+                        title="Rolar selecionando Clichê e Ferramenta deste NPC"
+                      >
+                        <Dices className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => onRollForNpc(npc)}
-                      className="p-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300"
-                      title="Rolar selecionando Clichê e Ferramenta deste NPC"
+                      onClick={() => startEditing(npc)}
+                      className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-amber-300"
+                      title="Editar NPC"
                     >
-                      <Dices className="w-3.5 h-3.5" />
+                      <Edit3 className="w-3.5 h-3.5" />
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => handleDelete(npc.id)}
-                    className="p-1.5 rounded-lg text-slate-500 hover:text-red-400 hover:bg-slate-800"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDelete(npc.id)}
+                      className="p-1.5 rounded-lg text-slate-500 hover:text-red-400 hover:bg-slate-800"
+                      title="Excluir NPC"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
-              </div>
 
-              <div className="flex flex-wrap gap-1.5">
-                {npc.cliches.map((c) => (
-                  <span
-                    key={c.id}
-                    className="px-2 py-1 rounded-lg bg-[#0b0e14] border border-slate-800 text-[11px]"
-                  >
-                    <span className="text-slate-200 font-semibold">{c.name}</span>{' '}
-                    <strong className="text-amber-300 font-mono">({c.currentDice}d)</strong>
-                  </span>
-                ))}
-              </div>
-
-              {npc.tools.length > 0 && (
-                <div className="text-[11px] text-slate-300">
-                  <span className="text-slate-500 font-semibold">Ferramentas:</span>{' '}
-                  {npc.tools.map((t) => `${t.name} (+${t.bonus}d)`).join(', ')}
+                {/* Clichés with quick +/- adjustment right on the card */}
+                <div className="flex flex-wrap gap-1.5">
+                  {npc.cliches.map((c) => (
+                    <div
+                      key={c.id}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#0b0e14] border border-slate-800 text-[11px]"
+                    >
+                      <span className="text-slate-200 font-semibold">{c.name}</span>
+                      <button
+                        type="button"
+                        onClick={() => adjustTemplateCliche(npc.id, c.id, -1)}
+                        className="w-4 h-4 rounded bg-slate-800 hover:bg-slate-700 text-red-300 flex items-center justify-center"
+                        title="Diminuir Clichê do template"
+                      >
+                        <Minus className="w-2.5 h-2.5" />
+                      </button>
+                      <strong className="text-amber-300 font-mono">{c.maxDice}d</strong>
+                      <button
+                        type="button"
+                        onClick={() => adjustTemplateCliche(npc.id, c.id, 1)}
+                        className="w-4 h-4 rounded bg-slate-800 hover:bg-slate-700 text-emerald-300 flex items-center justify-center"
+                        title="Aumentar Clichê do template"
+                      >
+                        <Plus className="w-2.5 h-2.5" />
+                      </button>
+                    </div>
+                  ))}
                 </div>
-              )}
-            </div>
-          ))
+
+                {npc.tools.length > 0 && (
+                  <div className="text-[11px] text-slate-300">
+                    <span className="text-slate-500 font-semibold">Ferramentas:</span>{' '}
+                    {npc.tools.map((t) => `${t.name} (+${t.bonus}d)`).join(', ')}
+                  </div>
+                )}
+              </div>
+            );
+          })
         )}
       </div>
     </div>

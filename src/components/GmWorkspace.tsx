@@ -13,15 +13,18 @@ import {
   ScrollText,
   Sparkles,
   Square,
+  Swords,
   UserCheck,
   Users,
   X,
   Zap,
+  Eye,
 } from 'lucide-react';
 import type {
   AdvancementMode,
   AdventureNote,
   CharacterSheet,
+  ConflictState,
   DiceRollPayload,
   GameTable,
   LocalPassport,
@@ -34,6 +37,7 @@ import { getSettingDef } from '../systems/risus';
 import { SessionLogPanel } from './SessionLogPanel';
 import { ObsidianNotesPanel } from './ObsidianNotesPanel';
 import { NpcGeneratorPanel } from './NpcGeneratorPanel';
+import { ConflictResolutionPanel } from './ConflictResolutionPanel';
 import { RisusSheet } from './RisusSheet';
 import { HybridDiceModal } from './HybridDiceModal';
 import { RulesModal } from './RulesModal';
@@ -45,6 +49,7 @@ interface GmWorkspaceProps {
   table: GameTable;
   lanUrls: string[];
   onExitTable: () => void;
+  onSwitchToPlayerPreview?: () => void;
   onStartSession: (title: string) => void;
   onEndSession: (advancementMode: AdvancementMode) => void;
   onTriggerMidgameLeap: (characterId: string, clicheId?: string, reason?: string) => void;
@@ -57,6 +62,7 @@ interface GmWorkspaceProps {
   onImportProposal: (proposal: PendingSheetProposal) => void;
   onSaveNotes: (notes: AdventureNote[]) => void;
   onSaveNpcs: (npcs: NpcRecord[]) => void;
+  onSaveConflict: (conflict: ConflictState) => void;
   onTransferTool: (fromCharId: string, toCharId: string, toolId: string, note: string) => void;
 }
 
@@ -65,6 +71,7 @@ export const GmWorkspace: React.FC<GmWorkspaceProps> = ({
   table,
   lanUrls,
   onExitTable,
+  onSwitchToPlayerPreview,
   onStartSession,
   onEndSession,
   onTriggerMidgameLeap,
@@ -77,10 +84,17 @@ export const GmWorkspace: React.FC<GmWorkspaceProps> = ({
   onImportProposal,
   onSaveNotes,
   onSaveNpcs,
+  onSaveConflict,
   onTransferTool,
 }) => {
   const settingDef = getSettingDef(table.setting);
-  const [mainTab, setMainTab] = useState<'notes' | 'sheets' | 'npcs' | 'log'>('notes');
+  const [mainTab, setMainTab] = useState<'notes' | 'conflict' | 'sheets' | 'npcs' | 'log'>('notes');
+  const activeConflict: ConflictState = table.conflict || {
+    title: 'Conflito Atual',
+    round: 1,
+    pcIds: [],
+    npcInstances: [],
+  };
   const [selectedCharId, setSelectedCharId] = useState<string>(table.characters[0]?.id || '');
   const [silentEdit, setSilentEdit] = useState(false);
 
@@ -194,6 +208,18 @@ export const GmWorkspace: React.FC<GmWorkspaceProps> = ({
               <span className="hidden md:inline">Mid-Game Leap</span>
             </button>
 
+            {onSwitchToPlayerPreview && (
+              <button
+                type="button"
+                onClick={onSwitchToPlayerPreview}
+                className="px-2.5 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-300 text-xs font-semibold flex items-center gap-1.5"
+                title="Testar esta mesa na Visão do Jogador"
+              >
+                <Eye className="w-3.5 h-3.5" />
+                <span className="hidden xl:inline">Visão Jogador</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setShowQr(true)}
@@ -277,8 +303,13 @@ export const GmWorkspace: React.FC<GmWorkspaceProps> = ({
           <div className="hidden lg:flex items-center justify-between px-4 border-b border-slate-800 bg-[#10131b] shrink-0">
             <div className="flex items-center gap-1">
               {[
-                { id: 'notes' as const, label: 'Notas & Aventura (Obsidian)', icon: NotebookPen },
-                { id: 'sheets' as const, label: `Fichas dos Jogadores (${table.characters.length})`, icon: Users },
+                { id: 'notes' as const, label: 'Notas (Obsidian)', icon: NotebookPen },
+                {
+                  id: 'conflict' as const,
+                  label: `Conflitos (${activeConflict.pcIds.length + activeConflict.npcInstances.length})`,
+                  icon: Swords,
+                },
+                { id: 'sheets' as const, label: `Fichas (${table.characters.length})`, icon: Users },
                 { id: 'npcs' as const, label: `NPCs (${table.npcs.length})`, icon: Sparkles },
               ].map((t) => {
                 const Icon = t.icon;
@@ -311,6 +342,34 @@ export const GmWorkspace: React.FC<GmWorkspaceProps> = ({
                 characters={table.characters}
                 npcs={table.npcs}
                 onSaveNotes={onSaveNotes}
+                scenarioFolderName={table.scenarioFolderName}
+                initiallyCollapsedFolders={table.scenarioFolderName ? [table.scenarioFolderName] : []}
+                defaultNewNoteFolder="Campanha/Sessão 1"
+              />
+            )}
+
+            {mainTab === 'conflict' && (
+              <ConflictResolutionPanel
+                conflict={activeConflict}
+                characters={table.characters}
+                npcs={table.npcs}
+                onSaveConflict={onSaveConflict}
+                onUpdateCharacterCliche={(char, clicheId, delta) => {
+                  const nextCliches = char.data.cliches.map((c) =>
+                    c.id === clicheId
+                      ? { ...c, currentDice: Math.max(0, Math.min(c.maxDice, c.currentDice + delta)) }
+                      : c
+                  );
+                  onUpsertCharacter({ ...char, data: { ...char.data, cliches: nextCliches } }, true);
+                }}
+                onRestoreCharacterCliches={(char) => {
+                  const nextCliches = char.data.cliches.map((c) => ({ ...c, currentDice: c.maxDice }));
+                  onUpsertCharacter({ ...char, data: { ...char.data, cliches: nextCliches } }, true);
+                }}
+                onOpenRoll={(ctx) => {
+                  setDiceContext(ctx);
+                  setShowDiceModal(true);
+                }}
               />
             )}
 
@@ -482,7 +541,7 @@ export const GmWorkspace: React.FC<GmWorkspaceProps> = ({
       </div>
 
       {/* Mobile Bottom Nav */}
-      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-[#10131b]/95 backdrop-blur-md border-t border-slate-800 grid grid-cols-5 px-1 py-1.5">
+      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-[#10131b]/95 backdrop-blur-md border-t border-slate-800 grid grid-cols-6 px-1 py-1.5">
         <button
           type="button"
           onClick={() => setMainTab('log')}
@@ -491,6 +550,15 @@ export const GmWorkspace: React.FC<GmWorkspaceProps> = ({
           }`}
         >
           <ScrollText className="w-5 h-5 mb-0.5" /> Log
+        </button>
+        <button
+          type="button"
+          onClick={() => setMainTab('conflict')}
+          className={`flex flex-col items-center py-1 text-[10px] font-semibold ${
+            mainTab === 'conflict' ? 'text-amber-400' : 'text-slate-400'
+          }`}
+        >
+          <Swords className="w-5 h-5 mb-0.5" /> Conflito
         </button>
         <button
           type="button"

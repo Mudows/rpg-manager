@@ -12,6 +12,9 @@ import {
   Wifi,
   WifiOff,
   ArrowLeft,
+  ShieldCheck,
+  Edit3,
+  Crown,
 } from 'lucide-react';
 import type {
   CharacterSheet,
@@ -20,7 +23,9 @@ import type {
   LocalPassport,
   PendingSheetProposal,
   PlayerSessionNote,
+  RisusCliche,
   RisusSheetData,
+  RisusTool,
   RollInputMode,
 } from '../types';
 import { getSettingDef } from '../systems/risus';
@@ -45,7 +50,13 @@ interface PlayerWorkspaceProps {
   table: GameTable;
   wsStatus: 'connecting' | 'connected' | 'disconnected';
   onExitTable: () => void;
+  onReturnToGmMode?: () => void;
   onUpsertCharacter: (character: CharacterSheet) => void;
+  onPlayerPlayUpdate: (
+    characterId: string,
+    patch: { cliches?: RisusCliche[]; tools?: RisusTool[]; circumstantialBonus?: number },
+    auditSummary?: string
+  ) => void;
   onSubmitProposal: (proposal: PendingSheetProposal) => void;
   onSubmitRoll: (roll: DiceRollPayload) => void;
   onTransferTool: (fromCharId: string, toCharId: string, toolId: string, note: string) => void;
@@ -63,7 +74,9 @@ export const PlayerWorkspace: React.FC<PlayerWorkspaceProps> = ({
   table,
   wsStatus,
   onExitTable,
+  onReturnToGmMode,
   onUpsertCharacter,
+  onPlayerPlayUpdate,
   onSubmitProposal,
   onSubmitRoll,
   onTransferTool,
@@ -71,6 +84,7 @@ export const PlayerWorkspace: React.FC<PlayerWorkspaceProps> = ({
 }) => {
   const settingDef = getSettingDef(table.setting);
   const [activeTab, setActiveTab] = useState<'sheet' | 'log' | 'notes'>('sheet');
+  const [sheetMode, setSheetMode] = useState<'play' | 'edit'>('play');
   const [showRules, setShowRules] = useState(false);
   const [initialRollClicheId, setInitialRollClicheId] = useState<string | undefined>(undefined);
   const [showDiceModal, setShowDiceModal] = useState(false);
@@ -95,14 +109,15 @@ export const PlayerWorkspace: React.FC<PlayerWorkspaceProps> = ({
   }, [officialChar, draftData]);
 
   const isSessionActive = Boolean(table.activeSessionId) && wsStatus === 'connected';
-  const displayedData: RisusSheetData | null = isSessionActive
-    ? officialChar?.data || null
-    : draftData || officialChar?.data || null;
+  const displayedData: RisusSheetData | null =
+    sheetMode === 'play' || isSessionActive
+      ? officialChar?.data || null
+      : draftData || officialChar?.data || null;
 
   const offSessionDiffs = useMemo(() => {
-    if (!officialChar || !draftData || isSessionActive) return [];
+    if (!officialChar || !draftData || isSessionActive || sheetMode === 'play') return [];
     return computeSheetDiffs(officialChar.data, draftData);
-  }, [officialChar, draftData, isSessionActive]);
+  }, [officialChar, draftData, isSessionActive, sheetMode]);
 
   const myPendingAdvancements = useMemo(
     () =>
@@ -247,6 +262,17 @@ export const PlayerWorkspace: React.FC<PlayerWorkspaceProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            {onReturnToGmMode && (
+              <button
+                type="button"
+                onClick={onReturnToGmMode}
+                className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/50 text-amber-300 text-xs font-bold flex items-center gap-1.5"
+                title="Voltar ao Estúdio do Narrador"
+              >
+                <Crown className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Modo Narrador</span>
+              </button>
+            )}
             {myPendingAdvancements.length > 0 && (
               <button
                 type="button"
@@ -348,11 +374,50 @@ export const PlayerWorkspace: React.FC<PlayerWorkspaceProps> = ({
                   </div>
                 )}
 
-                {/* Off-session pending changes banner */}
-                {!isSessionActive && (
+                {/* Play Mode vs Edit Mode Switcher */}
+                <div className="rounded-2xl bg-[#141821] border border-slate-800 p-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSheetMode('play');
+                        setDraftData(officialChar.data);
+                      }}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors ${
+                        sheetMode === 'play'
+                          ? 'bg-amber-500 text-slate-950'
+                          : 'bg-slate-800/80 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5" /> Modo de Jogo
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDraftData(officialChar.data);
+                        setSheetMode('edit');
+                      }}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors ${
+                        sheetMode === 'edit'
+                          ? 'bg-amber-500 text-slate-950'
+                          : 'bg-slate-800/80 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <Edit3 className="w-3.5 h-3.5" /> Editar Ficha
+                    </button>
+                  </div>
+                  <span className="text-[11px] text-slate-400">
+                    {sheetMode === 'play'
+                      ? 'Diminua/recupere Clichês até o máx. e gerencie Ferramentas livremente (avisado silenciosamente ao Narrador).'
+                      : 'Altere Nome, Descrição ou Clichês (fora de sessão exige aprovação do Narrador).'}
+                  </span>
+                </div>
+
+                {/* Off-session pending changes banner (only in Edit Mode) */}
+                {sheetMode === 'edit' && !isSessionActive && (
                   <div className="rounded-2xl bg-amber-500/10 border border-amber-500/35 p-3.5 space-y-2.5">
                     <div className="text-xs text-amber-200">
-                      <strong className="text-amber-300">Modo Fora de Sessão:</strong> edite sua ficha livremente e envie para aprovação do Narrador.
+                      <strong className="text-amber-300">Modo Edição (Fora de Sessão):</strong> alterações estruturais precisam da aprovação do Narrador.
                     </div>
                     {offSessionDiffs.length > 0 && (
                       <div className="flex flex-col sm:flex-row gap-2 pt-1">
@@ -378,8 +443,12 @@ export const PlayerWorkspace: React.FC<PlayerWorkspaceProps> = ({
                 <RisusSheet
                   data={displayedData}
                   setting={table.setting}
+                  playMode={sheetMode === 'play'}
                   transferTargets={table.characters.filter((c) => c.id !== officialChar.id)}
                   onChange={handleSheetChange}
+                  onPlayModeUpdate={(patch, auditSummary) =>
+                    onPlayerPlayUpdate(officialChar.id, patch, auditSummary)
+                  }
                   onOpenRollWithCliche={(clicheId) => {
                     setInitialRollClicheId(clicheId);
                     setShowDiceModal(true);
@@ -498,7 +567,12 @@ export const PlayerWorkspace: React.FC<PlayerWorkspaceProps> = ({
           tools={displayedData?.tools || []}
           defaultCircumstantial={Number(displayedData?.circumstantialBonus ?? 0)}
           initialClicheId={initialRollClicheId}
-          onRollSubmitted={onSubmitRoll}
+          onRollSubmitted={(roll) => {
+            onSubmitRoll(roll);
+            if (roll.inputMode === 'digital' && table.activeSessionId) {
+              setActiveTab('log');
+            }
+          }}
           onClose={() => setShowDiceModal(false)}
         />
       )}

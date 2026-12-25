@@ -16,6 +16,7 @@ import {
   ArrowRightLeft,
 } from 'lucide-react';
 import type { GameSession, UserRole } from '../types';
+import { InlineDice3DRow } from './InlineDice3DRow';
 
 interface SessionLogPanelProps {
   sessions: GameSession[];
@@ -223,44 +224,45 @@ export const SessionLogPanel: React.FC<SessionLogPanelProps> = ({
                     <span className="text-[10px] text-slate-500 font-mono shrink-0">{time}</span>
                   </div>
 
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                  {/* Inline 3D Ordered Dice Row (or Blind Roll placeholder) */}
+                  {r.rawDice.length > 0 ? (
+                    <InlineDice3DRow roll={r} outcomeBadgeClass={toneBadge(r.outcomeTone)} />
+                  ) : (
                     <span
                       className={`inline-flex items-center px-2.5 py-1 rounded-lg border text-xs font-bold ${toneBadge(
                         r.outcomeTone
                       )}`}
                     >
-                      {r.rawDice.length === 0 && isBlind
-                        ? r.outcomeLabel
-                        : `${r.total} — ${r.outcomeLabel}`}
+                      {r.outcomeLabel}
                     </span>
+                  )}
 
-                    {role === 'gm' && (
-                      <div className="flex items-center gap-1.5">
-                        {(isSecret || isBlind) && !r.revealedToTable && onRevealRoll && (
-                          <button
-                            type="button"
-                            onClick={() => onRevealRoll(currentSession.id, r.id)}
-                            className="px-2 py-1 rounded-lg bg-purple-500/20 hover:bg-purple-500/30 text-purple-200 text-[11px] font-semibold flex items-center gap-1"
-                          >
-                            <Eye className="w-3 h-3" /> Revelar
-                          </button>
-                        )}
-                        {onSaveGmNote && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingNoteEventId(ev.id);
-                              setNoteDraft(ev.gmPrivateNote || '');
-                            }}
-                            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-amber-300"
-                            title="Adicionar nota privada do Narrador nesta rolagem"
-                          >
-                            <MessageSquarePlus className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </div>
+                  {role === 'gm' && (
+                    <div className="flex items-center justify-end gap-1.5">
+                      {(isSecret || isBlind) && !r.revealedToTable && onRevealRoll && (
+                        <button
+                          type="button"
+                          onClick={() => onRevealRoll(currentSession.id, r.id)}
+                          className="px-2 py-1 rounded-lg bg-purple-500/20 hover:bg-purple-500/30 text-purple-200 text-[11px] font-semibold flex items-center gap-1"
+                        >
+                          <Eye className="w-3 h-3" /> Revelar
+                        </button>
+                      )}
+                      {onSaveGmNote && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingNoteEventId(ev.id);
+                            setNoteDraft(ev.gmPrivateNote || '');
+                          }}
+                          className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-amber-300"
+                          title="Adicionar nota privada do Narrador nesta rolagem"
+                        >
+                          <MessageSquarePlus className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  )}
 
                   {role === 'gm' && ev.gmPrivateNote && editingNoteEventId !== ev.id && (
                     <div className="rounded-lg bg-amber-500/10 border border-amber-500/25 px-2.5 py-1.5 text-[11px] text-amber-200">

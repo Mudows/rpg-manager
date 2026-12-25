@@ -7,11 +7,14 @@ import cors from 'cors';
 import { WebSocketServer, WebSocket } from 'ws';
 import { HostStore } from './store.js';
 import type {
+  AdventureNote,
   GameTable,
+  NpcRecord,
   PendingAdvancement,
   PublicIdentity,
   SessionEventEntry,
   UserRole,
+  WorldScenario,
   WsClientMessage,
   WsServerMessage,
 } from '../src/types/index.js';
@@ -49,18 +52,28 @@ function generateRoomCode(): string {
   return `MESA-${suffix}`;
 }
 
+function isLocalHostRequest(req: express.Request): boolean {
+  const ip = req.socket.remoteAddress || '';
+  return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+}
+
 // --- REST Endpoints ---
 
-app.get('/api/host-info', (_req, res) => {
+app.get('/api/host-info', (req, res) => {
   res.json({
     port: PORT,
     lanUrls: getLanUrls(PORT),
     devLanUrls: getLanUrls(5173),
     hostname: os.hostname(),
+    isHostClient: isLocalHostRequest(req),
   });
 });
 
 app.get('/api/tables', (req, res) => {
+  if (!isLocalHostRequest(req)) {
+    res.status(403).json({ error: 'Apenas o aplicativo Host (Narrador) pode listar mesas.' });
+    return;
+  }
   const gmId = req.query.gmId as string | undefined;
   const tables = store.listTables();
   if (gmId) {
@@ -83,20 +96,81 @@ app.get('/api/tables', (req, res) => {
 });
 
 app.post('/api/tables', (req, res) => {
-  const body = req.body as Partial<GameTable>;
+  if (!isLocalHostRequest(req)) {
+    res.status(403).json({ error: 'Para criar ou gerenciar mesas, é necessário executar o aplicativo no seu próprio dispositivo.' });
+    return;
+  }
+  const body = req.body as Partial<GameTable> & { scenarioId?: string };
   if (!body.name || !body.gmId || !body.gmName) {
     res.status(400).json({ error: 'Campos obrigatórios ausentes.' });
     return;
   }
   const now = new Date().toISOString();
+  const tableId = body.id || `tbl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+  const sourceScenario = body.scenarioId ? store.getScenarioById(body.scenarioId) : undefined;
+  let scenarioFolderName: string | undefined;
+  let initialNotes: AdventureNote[] = body.gmNotes || [
+    {
+      id: `note_${Date.now()}`,
+      tableId,
+      title: 'Visão Geral da Aventura',
+      folder: 'Campanha/Sessão 1',
+      content:
+        '# Preparação da Sessão 1\n\nEscreva em **Markdown completo** (tabelas, imagens, listas e checklists interativas):\n\n- [ ] Definir o gancho inicial em [[Cena de Abertura]]\n- [ ] Apresentar o primeiro NPC da campanha\n\n> Dica: digite `[[` para buscar e linkar notas, ou `@` para mencionar personagens e NPCs da mesa!',
+      tags: ['preparo', 'sessao-1'],
+      updatedAt: now,
+    },
+  ];
+  let initialNpcs: NpcRecord[] = body.npcs || [];
+
+  if (sourceScenario) {
+    const cleanScenarioName = sourceScenario.name.replace(/\//g, '-').trim() || 'Cenário';
+    scenarioFolderName = `Cenário: ${cleanScenarioName}`;
+
+    const clonedScenarioNotes: AdventureNote[] = sourceScenario.notes.map((n, idx) => {
+      const subFolder = (n.folder || 'Geral').replace(/^\/+|\/+$/g, '');
+      return {
+        ...n,
+        id: `note_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+        tableId,
+        folder: subFolder ? `${scenarioFolderName}/${subFolder}` : scenarioFolderName!,
+        tags: [...(n.tags || [])],
+      };
+    });
+
+    const campaignStarterNote: AdventureNote = {
+      id: `note_${Date.now()}_start`,
+      tableId,
+      title: 'Visão Geral da Campanha',
+      folder: 'Campanha/Sessão 1',
+      content: `# ${body.name.trim()}\n\nBaseada no cenário **${sourceScenario.name}**.\n\n- [ ] Escolher o ponto de partida nas notas do cenário (\`${scenarioFolderName}\`)\n- [ ] Definir o primeiro conflito dos jogadores\n\n> As notas de referência do cenário estão na pasta **${scenarioFolderName}** (inicialmente recolhida no painel lateral). Você pode linká-las aqui digitando \`[[\` e citar os NPCs do cenário com \`@\`.`,
+      tags: ['campanha', 'sessao-1'],
+      updatedAt: now,
+    };
+
+    initialNotes = [campaignStarterNote, ...clonedScenarioNotes];
+
+    initialNpcs = sourceScenario.npcs.map((npc, idx) => ({
+      ...npc,
+      id: `npc_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+      tableId,
+      cliches: npc.cliches.map((c) => ({ ...c })),
+      tools: npc.tools.map((t) => ({ ...t })),
+    }));
+  }
+
   const table: GameTable = {
-    id: body.id || `tbl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    id: tableId,
     code: body.code || generateRoomCode(),
     name: body.name.trim(),
     systemId: 'risus',
-    setting: body.setting || 'medieval',
+    setting: body.setting || sourceScenario?.setting || 'medieval',
     maxPlayers: body.maxPlayers || 5,
     adventureName: body.adventureName || '',
+    sourceScenarioId: sourceScenario?.id,
+    sourceScenarioName: sourceScenario?.name,
+    scenarioFolderName,
     gmId: body.gmId,
     gmName: body.gmName,
     createdAt: now,
@@ -116,27 +190,102 @@ app.post('/api/tables', (req, res) => {
     pendingAdvancements: [],
     sessions: [],
     activeSessionId: null,
-    gmNotes: body.gmNotes || [
-      {
-        id: `note_${Date.now()}`,
-        tableId: '',
-        title: 'Visão Geral da Aventura',
-        folder: 'Sessão 1',
-        content:
-          '# Preparação da Sessão 1\n\nEscreva em **Markdown completo** (tabelas, imagens, listas e checklists interativas):\n\n- [ ] Definir o gancho inicial em [[Cena de Abertura]]\n- [ ] Apresentar o primeiro NPC da campanha\n\n> Dica: digite `@` para mencionar personagens ou NPCs da mesa e clique no botão de imagem para ilustrar suas cenas!',
-        tags: ['preparo', 'sessao-1'],
-        updatedAt: now,
-      },
-    ],
-    npcs: body.npcs || [],
+    gmNotes: initialNotes.map((n) => ({ ...n, tableId })),
+    npcs: initialNpcs,
   };
-  table.gmNotes = table.gmNotes.map((n) => ({ ...n, tableId: table.id }));
   store.upsertTable(table);
   res.status(201).json(table);
 });
 
 app.delete('/api/tables/:id', (req, res) => {
+  if (!isLocalHostRequest(req)) {
+    res.status(403).json({ error: 'Apenas o aplicativo Host (Narrador) pode excluir mesas.' });
+    return;
+  }
   const ok = store.deleteTable(req.params.id);
+  res.json({ deleted: ok });
+});
+
+// --- World Scenarios REST Endpoints (Host-Only) ---
+
+app.get('/api/scenarios', (req, res) => {
+  if (!isLocalHostRequest(req)) {
+    res.status(403).json({ error: 'Apenas o aplicativo Host (Narrador) pode acessar cenários.' });
+    return;
+  }
+  const gmId = req.query.gmId as string | undefined;
+  const scenarios = store.listScenarios();
+  res.json(gmId ? scenarios.filter((s) => s.gmId === gmId) : scenarios);
+});
+
+app.post('/api/scenarios', (req, res) => {
+  if (!isLocalHostRequest(req)) {
+    res.status(403).json({ error: 'Apenas o aplicativo Host (Narrador) pode criar cenários.' });
+    return;
+  }
+  const body = req.body as Partial<WorldScenario>;
+  if (!body.name || !body.gmId || !body.gmName) {
+    res.status(400).json({ error: 'Campos obrigatórios ausentes para o cenário.' });
+    return;
+  }
+  const now = new Date().toISOString();
+  const id = body.id || `scn_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const scenario: WorldScenario = {
+    id,
+    name: body.name.trim(),
+    description: (body.description || '').trim(),
+    setting: body.setting || 'medieval',
+    gmId: body.gmId,
+    gmName: body.gmName,
+    createdAt: now,
+    updatedAt: now,
+    notes: body.notes || [
+      {
+        id: `note_${Date.now()}_world`,
+        tableId: id,
+        title: 'Visão Geral do Cenário',
+        folder: 'Mundo',
+        content: `# ${body.name.trim()}\n\n${body.description?.trim() || 'Descreva aqui o tom, os temas principais e os grandes segredos deste cenário.'}\n\n## Pontos de Partida\n- [[Região Inicial]]\n- [[Facções Principais]]\n\n> Dica: organize suas notas em pastas (ex.: \`Locais/Cidades\`, \`Facções\`, \`História\`). Use \`[[\` para linkar notas e \`@\` para citar NPCs do cenário.`,
+        tags: ['mundo'],
+        updatedAt: now,
+      },
+    ],
+    npcs: body.npcs || [],
+  };
+  store.upsertScenario(scenario);
+  res.status(201).json(scenario);
+});
+
+app.put('/api/scenarios/:id', (req, res) => {
+  if (!isLocalHostRequest(req)) {
+    res.status(403).json({ error: 'Apenas o aplicativo Host (Narrador) pode editar cenários.' });
+    return;
+  }
+  const existing = store.getScenarioById(req.params.id);
+  if (!existing) {
+    res.status(404).json({ error: 'Cenário não encontrado.' });
+    return;
+  }
+  const body = req.body as Partial<WorldScenario>;
+  const updated: WorldScenario = {
+    ...existing,
+    name: typeof body.name === 'string' && body.name.trim() ? body.name.trim() : existing.name,
+    description: typeof body.description === 'string' ? body.description : existing.description,
+    setting: body.setting || existing.setting,
+    notes: Array.isArray(body.notes) ? body.notes : existing.notes,
+    npcs: Array.isArray(body.npcs) ? body.npcs : existing.npcs,
+    updatedAt: new Date().toISOString(),
+  };
+  store.upsertScenario(updated);
+  res.json(updated);
+});
+
+app.delete('/api/scenarios/:id', (req, res) => {
+  if (!isLocalHostRequest(req)) {
+    res.status(403).json({ error: 'Apenas o aplicativo Host (Narrador) pode excluir cenários.' });
+    return;
+  }
+  const ok = store.deleteScenario(req.params.id);
   res.json({ deleted: ok });
 });
 
@@ -220,6 +369,7 @@ function sanitizeTableForClient(table: GameTable, client: ClientSession): GameTa
     ...table,
     gmNotes: [],
     npcs: [],
+    conflict: undefined,
     sessions: filteredSessions,
     pendingProposals: table.pendingProposals.filter((p) => p.playerId === userId),
     pendingAdvancements: table.pendingAdvancements.filter((a) => a.playerId === userId && !a.resolved),
@@ -817,6 +967,59 @@ wss.on('connection', (ws) => {
             'warning'
           );
         }
+        store.upsertTable(table);
+        broadcastTable(table);
+        break;
+      }
+
+      case 'player_play_update': {
+        const table = store.getTableById(msg.tableId);
+        if (!table) return;
+        const ch = table.characters.find((c) => c.id === msg.characterId);
+        if (!ch) return;
+        const isGm = client.identity?.id === table.gmId;
+        const isOwner = client.identity?.id === ch.ownerId;
+        if (!isGm && !isOwner) return;
+
+        // In Play Mode, player can ONLY reduce/recover currentDice up to maxDice (never raise maxDice or alter cliché names!)
+        if (msg.cliches) {
+          ch.data.cliches = ch.data.cliches.map((orig) => {
+            const incoming = msg.cliches?.find((x) => x.id === orig.id);
+            if (!incoming) return orig;
+            const safeCurrent = Math.max(0, Math.min(orig.maxDice, Number(incoming.currentDice)));
+            return { ...orig, currentDice: safeCurrent };
+          });
+        }
+
+        // In Play Mode, player can freely add, edit, or delete tools without approval — silently logged to GM!
+        if (msg.tools) {
+          ch.data.tools = msg.tools;
+        }
+
+        if (msg.circumstantialBonus !== undefined) {
+          ch.data.circumstantialBonus = Number(msg.circumstantialBonus) || 0;
+        }
+
+        ch.updatedAt = new Date().toISOString();
+        ch.lastModifiedBy = isGm ? 'gm' : 'player';
+
+        if (!isGm && msg.auditSummary) {
+          appendSessionEvent(table, {
+            type: 'sheet_update',
+            message: `[Modo de Jogo] ${ch.name}: ${msg.auditSummary}`,
+            privateParticipantIds: [table.gmId], // Private silent log entry for GM only!
+          });
+        }
+
+        store.upsertTable(table);
+        broadcastTable(table);
+        break;
+      }
+
+      case 'save_conflict': {
+        const table = store.getTableById(msg.tableId);
+        if (!table || client.identity?.id !== table.gmId) return;
+        table.conflict = msg.conflict;
         store.upsertTable(table);
         broadcastTable(table);
         break;
