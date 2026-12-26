@@ -8,6 +8,7 @@ import {
   FolderPlus,
   ChevronRight,
   ChevronDown,
+  ChevronsDownUp,
   Globe,
   Link2,
   Plus,
@@ -20,8 +21,17 @@ import {
   User,
   Sparkles,
   ImagePlus,
+  Clock,
+  GitBranch,
 } from 'lucide-react';
 import type { AdventureNote, CharacterSheet, NpcRecord } from '../types';
+import {
+  RELATION_PRESETS,
+  extractWorldGraph,
+  getEventsForNpc,
+  getRelationsForNpc,
+} from '../lib/worldGraph';
+import { FamilyTreeQuickModal } from './FamilyTreePanel';
 
 interface ObsidianNotesPanelProps {
   tableId: string;
@@ -32,6 +42,8 @@ interface ObsidianNotesPanelProps {
   scenarioFolderName?: string;
   initiallyCollapsedFolders?: string[];
   defaultNewNoteFolder?: string;
+  initialSelectedNoteId?: string;
+  jumpNoteNonce?: number;
 }
 
 interface FolderNode {
@@ -110,22 +122,21 @@ export const ObsidianNotesPanel: React.FC<ObsidianNotesPanelProps> = ({
   scenarioFolderName,
   initiallyCollapsedFolders,
   defaultNewNoteFolder = 'Campanha/Sessão 1',
+  initialSelectedNoteId,
+  jumpNoteNonce,
 }) => {
-  const [selectedNoteId, setSelectedNoteId] = useState<string>(notes[0]?.id || '');
+  const [selectedNoteId, setSelectedNoteId] = useState<string>(
+    initialSelectedNoteId || notes[0]?.id || ''
+  );
   const [activeFolder, setActiveFolder] = useState<string>(defaultNewNoteFolder);
   const [customFolders, setCustomFolders] = useState<string[]>([]);
   const [showNewFolderInput, setShowNewFolderInput] = useState(false);
   const [newFolderDraft, setNewFolderDraft] = useState('');
   const [newFolderParent, setNewFolderParent] = useState('');
 
-  const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>(() => {
-    const init: Record<string, boolean> = {};
-    (initiallyCollapsedFolders || []).forEach((f) => {
-      const norm = normalizeFolderPath(f);
-      if (norm) init[norm] = true;
-    });
-    return init;
-  });
+  // All folders start collapsed by default for a clean initial view
+  const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
+  const [quickTreePersonName, setQuickTreePersonName] = useState<string | null>(null);
 
   const [search, setSearch] = useState('');
   const [mode, setMode] = useState<'preview' | 'edit'>('preview');
@@ -149,14 +160,31 @@ export const ObsidianNotesPanel: React.FC<ObsidianNotesPanelProps> = ({
   const [draftContent, setDraftContent] = useState('');
   const activeIdRef = useRef<string>('');
 
-  // Reset initial collapsed folders when switching tables/scenarios
+  // Inline helpers for ::evento[...] and ::rel[...]
+  const [activeHelper, setActiveHelper] = useState<'none' | 'event' | 'relation'>('none');
+  const [evDateDraft, setEvDateDraft] = useState('');
+  const [evTitleDraft, setEvTitleDraft] = useState('');
+  const [evDescDraft, setEvDescDraft] = useState('');
+  const [relFromDraft, setRelFromDraft] = useState('');
+  const [relLabelDraft, setRelLabelDraft] = useState('pai de');
+  const [relToDraft, setRelToDraft] = useState('');
+
+  const worldGraph = useMemo(() => extractWorldGraph(notes, npcs), [notes, npcs]);
+
   useEffect(() => {
-    const init: Record<string, boolean> = {};
-    (initiallyCollapsedFolders || []).forEach((f) => {
-      const norm = normalizeFolderPath(f);
-      if (norm) init[norm] = true;
-    });
-    setCollapsedFolders(init);
+    if (initialSelectedNoteId) {
+      const target = notes.find((n) => n.id === initialSelectedNoteId);
+      if (target) {
+        setSelectedNoteId(target.id);
+        expandPathAndAncestors(target.folder || 'Geral');
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialSelectedNoteId, jumpNoteNonce]);
+
+  // Reset folders to collapsed when switching tables/scenarios
+  useEffect(() => {
+    setExpandedFolders({});
     setCustomFolders([]);
     setSelectedNoteId(notes[0]?.id || '');
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -379,12 +407,12 @@ export const ObsidianNotesPanel: React.FC<ObsidianNotesPanelProps> = ({
   function expandPathAndAncestors(folderPath: string) {
     const parts = normalizeFolderPath(folderPath).split('/').filter(Boolean);
     if (parts.length === 0) return;
-    setCollapsedFolders((prev) => {
+    setExpandedFolders((prev) => {
       const next = { ...prev };
       let acc = '';
       for (const p of parts) {
         acc = acc ? `${acc}/${p}` : p;
-        next[acc] = false;
+        next[acc] = true;
       }
       return next;
     });
@@ -427,7 +455,7 @@ export const ObsidianNotesPanel: React.FC<ObsidianNotesPanelProps> = ({
   }
 
   function toggleFolder(path: string) {
-    setCollapsedFolders((prev) => ({
+    setExpandedFolders((prev) => ({
       ...prev,
       [path]: !prev[path],
     }));
@@ -677,13 +705,63 @@ export const ObsidianNotesPanel: React.FC<ObsidianNotesPanelProps> = ({
     }
   }
 
+  function formatMentionToken(name: string): string {
+    const clean = name.trim().replace(/^@/, '').replace(/^["']|["']$/g, '').trim();
+    if (!clean) return '';
+    return clean.includes(' ') ? `@"${clean}"` : `@${clean}`;
+  }
+
+  function handleInsertEventHelper(e: React.FormEvent) {
+    e.preventDefault();
+    if (!evTitleDraft.trim()) return;
+    const datePart = evDateDraft.trim() || 'Sem data';
+    const descPart = evDescDraft.trim() ? ` | ${evDescDraft.trim()}` : '';
+    insertSnippet(`\n::evento[${datePart} | ${evTitleDraft.trim()}${descPart}]\n`);
+    setEvDateDraft('');
+    setEvTitleDraft('');
+    setEvDescDraft('');
+    setActiveHelper('none');
+  }
+
+  function handleInsertRelationHelper(e: React.FormEvent) {
+    e.preventDefault();
+    if (!relFromDraft.trim() || !relLabelDraft.trim() || !relToDraft.trim()) return;
+    const a = formatMentionToken(relFromDraft);
+    const b = formatMentionToken(relToDraft);
+    insertSnippet(`\n::rel[${a} | ${relLabelDraft.trim()} | ${b}]\n`);
+    setRelFromDraft('');
+    setRelToDraft('');
+    setActiveHelper('none');
+  }
+
   /**
    * Single-pass Markdown preprocessor:
+   * - Converts ::evento[...] and ::rel[...] into rich Markdown callouts
    * - Converts [[Note]] -> [Note](wikilink://Note)
    * - Converts @"Name" or @Name -> [Name](mention://id) WITHOUT double-wrapping and WITHOUT displaying '@'
    */
   function preprocessMarkdown(raw: string): string {
-    let out = raw.replace(/\[\[([^\]]+)\]\]/g, (_m, title: string) => {
+    // Format ::evento[Date | Title | Desc] into readable callout preserving @mentions and [[links]]
+    let out = raw.replace(/::event(?:o)?\[([^\]]+)\]/gi, (_m, inner: string) => {
+      const parts = inner.split('|').map((p) => p.trim());
+      const dateLabel = parts.length >= 2 ? parts[0] || 'Sem data' : 'Sem data';
+      const title = parts.length >= 2 ? parts[1] || 'Evento' : parts[0] || 'Evento';
+      const desc = parts.length >= 3 ? parts.slice(2).join(' | ') : '';
+      return `> ⏳ **Evento • ${dateLabel}** — **${title}**${desc ? ` — ${desc}` : ''}`;
+    });
+
+    // Format ::rel[A | label | B | note] into readable callout preserving @mentions
+    out = out.replace(/::rel(?:acao|ação)?\[([^\]]+)\]/gi, (_m, inner: string) => {
+      const parts = inner.split('|').map((p) => p.trim());
+      if (parts.length < 3) return _m;
+      const from = parts[0];
+      const label = parts[1];
+      const to = parts[2];
+      const note = parts[3] ? ` *(${parts.slice(3).join(' | ')})*` : '';
+      return `> 🔗 ${from} — **${label}** — ${to}${note}`;
+    });
+
+    out = out.replace(/\[\[([^\]]+)\]\]/g, (_m, title: string) => {
       const clean = title.trim();
       return `[${clean}](wikilink://${encodeURIComponent(clean)})`;
     });
@@ -809,7 +887,7 @@ export const ObsidianNotesPanel: React.FC<ObsidianNotesPanelProps> = ({
 
   function renderFolderNode(node: FolderNode, depth = 0): React.ReactNode {
     const isSearching = Boolean(search.trim());
-    const isCollapsed = !isSearching && Boolean(collapsedFolders[node.path]);
+    const isCollapsed = !isSearching && !expandedFolders[node.path];
     const isScenarioRoot = Boolean(normScenarioRoot && node.path === normScenarioRoot);
     const totalNotes = countNotesInFolder(node);
     const isActiveFolder = normalizeFolderPath(activeFolder) === node.path;
@@ -933,6 +1011,16 @@ export const ObsidianNotesPanel: React.FC<ObsidianNotesPanelProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5">
+          {Object.values(expandedFolders).some(Boolean) && (
+            <button
+              type="button"
+              onClick={() => setExpandedFolders({})}
+              className="px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold text-xs flex items-center gap-1"
+              title="Recolher todas as pastas"
+            >
+              <ChevronsDownUp className="w-3.5 h-3.5" />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -1115,7 +1203,134 @@ export const ObsidianNotesPanel: React.FC<ObsidianNotesPanelProps> = ({
                   >
                     <AtSign className="w-3 h-3" /> Personagem
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveHelper((h) => (h === 'event' ? 'none' : 'event'))}
+                    className={`px-2 py-0.5 rounded font-semibold flex items-center gap-1 ${
+                      activeHelper === 'event'
+                        ? 'bg-emerald-500 text-slate-950'
+                        : 'bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300'
+                    }`}
+                    title="Registrar um evento importante na Linha do Tempo (::evento[...])"
+                  >
+                    <Clock className="w-3 h-3" /> + Evento
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveHelper((h) => (h === 'relation' ? 'none' : 'relation'))}
+                    className={`px-2 py-0.5 rounded font-semibold flex items-center gap-1 ${
+                      activeHelper === 'relation'
+                        ? 'bg-purple-500 text-white'
+                        : 'bg-purple-500/20 hover:bg-purple-500/30 text-purple-300'
+                    }`}
+                    title="Registrar relacionamento ou vínculo familiar entre NPCs (::rel[...])"
+                  >
+                    <GitBranch className="w-3 h-3" /> + Relação
+                  </button>
                 </div>
+              )}
+
+              {/* Quick Inline Helper for ::evento[...] */}
+              {mode === 'edit' && activeHelper === 'event' && (
+                <form
+                  onSubmit={handleInsertEventHelper}
+                  className="px-3 py-2 border-b border-emerald-500/30 bg-emerald-950/20 flex flex-wrap items-center gap-2 text-xs"
+                >
+                  <input
+                    type="text"
+                    value={evDateDraft}
+                    onChange={(e) => setEvDateDraft(e.target.value)}
+                    placeholder="Data / Época (ex: Era 2, Ano 40)"
+                    className="w-40 rounded-lg bg-[#0b0e14] border border-slate-700 px-2 py-1 text-xs text-white focus:outline-none focus:border-emerald-500"
+                  />
+                  <input
+                    type="text"
+                    required
+                    value={evTitleDraft}
+                    onChange={(e) => setEvTitleDraft(e.target.value)}
+                    placeholder="Título do Evento..."
+                    className="flex-1 min-w-[140px] rounded-lg bg-[#0b0e14] border border-slate-700 px-2 py-1 text-xs text-white focus:outline-none focus:border-emerald-500"
+                  />
+                  <input
+                    type="text"
+                    value={evDescDraft}
+                    onChange={(e) => setEvDescDraft(e.target.value)}
+                    placeholder="Descrição / @NPCs (opcional)"
+                    className="flex-1 min-w-[140px] rounded-lg bg-[#0b0e14] border border-slate-700 px-2 py-1 text-xs text-white focus:outline-none focus:border-emerald-500"
+                  />
+                  <button
+                    type="submit"
+                    className="px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs"
+                  >
+                    Inserir
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveHelper('none')}
+                    className="p-1 text-slate-400 hover:text-white"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </form>
+              )}
+
+              {/* Quick Inline Helper for ::rel[...] */}
+              {mode === 'edit' && activeHelper === 'relation' && (
+                <form
+                  onSubmit={handleInsertRelationHelper}
+                  className="px-3 py-2 border-b border-purple-500/30 bg-purple-950/20 flex flex-wrap items-center gap-2 text-xs"
+                >
+                  <datalist id={`npcs_rel_${tableId}`}>
+                    {npcs.map((n) => (
+                      <option key={n.id} value={n.name} />
+                    ))}
+                  </datalist>
+                  <input
+                    type="text"
+                    required
+                    list={`npcs_rel_${tableId}`}
+                    value={relFromDraft}
+                    onChange={(e) => setRelFromDraft(e.target.value)}
+                    placeholder="Personagem A"
+                    className="w-36 rounded-lg bg-[#0b0e14] border border-slate-700 px-2 py-1 text-xs text-white focus:outline-none focus:border-purple-500"
+                  />
+                  <input
+                    type="text"
+                    required
+                    list={`rel_presets_${tableId}`}
+                    value={relLabelDraft}
+                    onChange={(e) => setRelLabelDraft(e.target.value)}
+                    placeholder="Relação (ex: pai de)"
+                    className="w-36 rounded-lg bg-[#0b0e14] border border-slate-700 px-2 py-1 text-xs text-purple-200 focus:outline-none focus:border-purple-500"
+                  />
+                  <datalist id={`rel_presets_${tableId}`}>
+                    {RELATION_PRESETS.map((p) => (
+                      <option key={p.label} value={p.label} />
+                    ))}
+                  </datalist>
+                  <input
+                    type="text"
+                    required
+                    list={`npcs_rel_${tableId}`}
+                    value={relToDraft}
+                    onChange={(e) => setRelToDraft(e.target.value)}
+                    placeholder="Personagem B"
+                    className="w-36 rounded-lg bg-[#0b0e14] border border-slate-700 px-2 py-1 text-xs text-white focus:outline-none focus:border-purple-500"
+                  />
+                  <button
+                    type="submit"
+                    className="px-2.5 py-1 rounded-lg bg-purple-500 hover:bg-purple-400 text-white font-bold text-xs"
+                  >
+                    Inserir
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveHelper('none')}
+                    className="p-1 text-slate-400 hover:text-white"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </form>
               )}
 
               <div className="flex-1 overflow-y-auto p-3.5 relative">
@@ -1332,30 +1547,101 @@ export const ObsidianNotesPanel: React.FC<ObsidianNotesPanelProps> = ({
               </button>
             </div>
             <div className="p-4 space-y-3 text-xs text-slate-300 max-h-[60vh] overflow-y-auto">
-              {previewEntity.npc && (
-                <>
-                  <p>{previewEntity.npc.description}</p>
-                  <div className="space-y-1">
-                    <div className="text-[10px] font-bold uppercase text-slate-500">Clichês</div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {previewEntity.npc.cliches.map((c) => (
-                        <span key={c.id} className="px-2 py-1 rounded bg-[#0b0e14] border border-slate-800">
-                          {c.name}{' '}
-                          <strong className="text-emerald-300 font-mono">
-                            ({c.currentDice}/{c.maxDice}d)
-                          </strong>
-                        </span>
-                      ))}
+              {previewEntity.npc && (() => {
+                const npcRels = getRelationsForNpc(worldGraph, previewEntity.npc);
+                const npcEvents = getEventsForNpc(worldGraph, previewEntity.npc);
+                const hasFamily = npcRels.some((r) => r.category !== 'other');
+                return (
+                  <>
+                    <div className="flex items-start justify-between gap-2">
+                      <p>{previewEntity.npc.description}</p>
+                      {hasFamily && (
+                        <button
+                          type="button"
+                          onClick={() => setQuickTreePersonName(previewEntity.npc!.name)}
+                          className="px-2.5 py-1 rounded-lg bg-pink-500/15 hover:bg-pink-500/25 border border-pink-500/35 text-pink-200 font-bold text-[11px] flex items-center gap-1 shrink-0"
+                        >
+                          <GitBranch className="w-3 h-3" /> Árvore
+                        </button>
+                      )}
                     </div>
-                  </div>
-                  {previewEntity.npc.tools.length > 0 && (
-                    <div>
-                      <strong className="text-slate-200">Ferramentas:</strong>{' '}
-                      {previewEntity.npc.tools.map((t) => `${t.name} (+${t.bonus}d)`).join(', ')}
+                    <div className="space-y-1">
+                      <div className="text-[10px] font-bold uppercase text-slate-500">Clichês</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {previewEntity.npc.cliches.map((c) => (
+                          <span key={c.id} className="px-2 py-1 rounded bg-[#0b0e14] border border-slate-800">
+                            {c.name}{' '}
+                            <strong className="text-emerald-300 font-mono">
+                              ({c.currentDice}/{c.maxDice}d)
+                            </strong>
+                          </span>
+                        ))}
+                      </div>
                     </div>
-                  )}
-                </>
-              )}
+                    {previewEntity.npc.tools.length > 0 && (
+                      <div>
+                        <strong className="text-slate-200">Ferramentas:</strong>{' '}
+                        {previewEntity.npc.tools.map((t) => `${t.name} (+${t.bonus}d)`).join(', ')}
+                      </div>
+                    )}
+                    {npcRels.length > 0 && (
+                      <div className="space-y-1.5 pt-2 border-t border-slate-800">
+                        <div className="text-[10px] font-bold uppercase text-purple-400 flex items-center gap-1">
+                          <GitBranch className="w-3 h-3" /> Relacionamentos ({npcRels.length})
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {npcRels.map((r) => {
+                            const targetEnt = r.otherNpcId
+                              ? tableEntities.find((e) => e.id === r.otherNpcId)
+                              : tableEntities.find(
+                                  (e) => e.name.toLowerCase() === r.otherName.toLowerCase()
+                                );
+                            return (
+                              <button
+                                key={r.id}
+                                type="button"
+                                onClick={() => targetEnt && setPreviewEntity(targetEnt)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-purple-500/10 border border-purple-500/30 text-[11px] text-slate-200 hover:bg-purple-500/20"
+                              >
+                                <span className="text-purple-300">{r.label}</span>
+                                <strong className="text-white">{r.otherName}</strong>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                    {npcEvents.length > 0 && (
+                      <div className="space-y-1.5 pt-2 border-t border-slate-800">
+                        <div className="text-[10px] font-bold uppercase text-emerald-400 flex items-center gap-1">
+                          <Clock className="w-3 h-3" /> Eventos Importantes ({npcEvents.length})
+                        </div>
+                        <div className="space-y-1">
+                          {npcEvents.map((ev) => (
+                            <button
+                              key={ev.id}
+                              type="button"
+                              onClick={() => {
+                                const src = notes.find((n) => n.id === ev.sourceNoteId);
+                                if (src) {
+                                  setPreviewEntity(null);
+                                  setPreviewModalNote(src);
+                                }
+                              }}
+                              className="w-full text-left px-2.5 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/25 hover:bg-emerald-500/20 flex items-center justify-between gap-2"
+                            >
+                              <span className="font-semibold text-white truncate">{ev.title}</span>
+                              <span className="text-[10px] font-mono text-emerald-300 shrink-0">
+                                {ev.dateLabel}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
               {previewEntity.pc && (
                 <>
                   {previewEntity.pc.data.description && <p>{previewEntity.pc.data.description}</p>}
@@ -1383,6 +1669,14 @@ export const ObsidianNotesPanel: React.FC<ObsidianNotesPanelProps> = ({
             </div>
           </div>
         </div>
+      )}
+      {quickTreePersonName && (
+        <FamilyTreeQuickModal
+          personName={quickTreePersonName}
+          notes={notes}
+          npcs={npcs}
+          onClose={() => setQuickTreePersonName(null)}
+        />
       )}
     </div>
   );

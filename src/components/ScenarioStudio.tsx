@@ -1,7 +1,9 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Check,
+  Clock,
+  GitBranch,
   Globe,
   NotebookPen,
   Play,
@@ -14,8 +16,11 @@ import type {
   WorldScenario,
 } from '../types';
 import { CAMPAIGN_SETTINGS, getSettingDef } from '../systems/risus';
+import { extractWorldGraph } from '../lib/worldGraph';
 import { ObsidianNotesPanel } from './ObsidianNotesPanel';
 import { NpcGeneratorPanel } from './NpcGeneratorPanel';
+import { WorldTimelinePanel } from './WorldTimelinePanel';
+import { FamilyTreePanel } from './FamilyTreePanel';
 
 interface ScenarioStudioProps {
   scenario: WorldScenario;
@@ -32,7 +37,17 @@ export const ScenarioStudio: React.FC<ScenarioStudioProps> = ({
   onUpdateScenario,
   onCreateTableFromScenario,
 }) => {
-  const [tab, setTab] = useState<'notes' | 'npcs'>('notes');
+  const [tab, setTab] = useState<'notes' | 'npcs' | 'timeline' | 'family'>('notes');
+  const [jumpNote, setJumpNote] = useState<{ id: string; nonce: number } | undefined>(undefined);
+  const worldGraph = useMemo(
+    () => extractWorldGraph(scenario.notes, scenario.npcs),
+    [scenario.notes, scenario.npcs]
+  );
+
+  function handleOpenNote(noteId: string) {
+    setJumpNote((prev) => ({ id: noteId, nonce: (prev?.nonce || 0) + 1 }));
+    setTab('notes');
+  }
   const [editingMeta, setEditingMeta] = useState(false);
   const [nameDraft, setNameDraft] = useState(scenario.name);
   const [descDraft, setDescDraft] = useState(scenario.description);
@@ -170,40 +185,67 @@ export const ScenarioStudio: React.FC<ScenarioStudioProps> = ({
       {/* Main Content */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-4 flex flex-col min-h-0 gap-3">
         {/* Studio Tabs */}
-        <div className="flex items-center justify-between border-b border-slate-800 shrink-0">
+        <div className="flex items-center justify-between border-b border-slate-800 shrink-0 overflow-x-auto">
           <div className="flex items-center gap-1">
             <button
               type="button"
               onClick={() => setTab('notes')}
-              className={`px-4 py-2.5 text-xs font-bold flex items-center gap-1.5 border-b-2 transition-colors ${
+              className={`px-3.5 py-2.5 text-xs font-bold flex items-center gap-1.5 border-b-2 transition-colors whitespace-nowrap ${
                 tab === 'notes'
                   ? 'border-indigo-400 text-indigo-300'
                   : 'border-transparent text-slate-400 hover:text-slate-200'
               }`}
             >
-              <NotebookPen className="w-4 h-4" /> Notas do Cenário ({scenario.notes.length})
+              <NotebookPen className="w-4 h-4" /> Notas ({scenario.notes.length})
             </button>
             <button
               type="button"
               onClick={() => setTab('npcs')}
-              className={`px-4 py-2.5 text-xs font-bold flex items-center gap-1.5 border-b-2 transition-colors ${
+              className={`px-3.5 py-2.5 text-xs font-bold flex items-center gap-1.5 border-b-2 transition-colors whitespace-nowrap ${
                 tab === 'npcs'
                   ? 'border-indigo-400 text-indigo-300'
                   : 'border-transparent text-slate-400 hover:text-slate-200'
               }`}
             >
-              <Users className="w-4 h-4" /> NPCs do Cenário ({scenario.npcs.length})
+              <Users className="w-4 h-4" /> NPCs ({scenario.npcs.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('timeline')}
+              className={`px-3.5 py-2.5 text-xs font-bold flex items-center gap-1.5 border-b-2 transition-colors whitespace-nowrap ${
+                tab === 'timeline'
+                  ? 'border-emerald-400 text-emerald-300'
+                  : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Clock className="w-4 h-4" /> Linha do Tempo ({worldGraph.events.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('family')}
+              className={`px-3.5 py-2.5 text-xs font-bold flex items-center gap-1.5 border-b-2 transition-colors whitespace-nowrap ${
+                tab === 'family'
+                  ? 'border-pink-400 text-pink-300'
+                  : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <GitBranch className="w-4 h-4" /> Genealogia & Relações ({worldGraph.relations.length})
             </button>
           </div>
 
-          <div className="hidden md:flex items-center gap-2 text-[11px] text-slate-500 pb-1">
-            <span>Use <code className="text-amber-300">[[</code> para linkar notas e <code className="text-sky-300">@</code> para citar NPCs</span>
+          <div className="hidden xl:flex items-center gap-2 text-[11px] text-slate-500 pb-1">
+            <span>
+              <code className="text-amber-300">[[</code> notas •{' '}
+              <code className="text-sky-300">@</code> NPCs •{' '}
+              <code className="text-emerald-300">::evento[...]</code> •{' '}
+              <code className="text-purple-300">::rel[...]</code>
+            </span>
           </div>
         </div>
 
         {/* Tab Workspace */}
         <div className="flex-1 min-h-0 overflow-y-auto">
-          {tab === 'notes' && (
+          <div className={tab === 'notes' ? 'h-full' : 'hidden'}>
             <ObsidianNotesPanel
               tableId={scenario.id}
               notes={scenario.notes}
@@ -211,8 +253,10 @@ export const ScenarioStudio: React.FC<ScenarioStudioProps> = ({
               npcs={scenario.npcs}
               onSaveNotes={handleSaveNotes}
               defaultNewNoteFolder="Mundo"
+              initialSelectedNoteId={jumpNote?.id}
+              jumpNoteNonce={jumpNote?.nonce}
             />
-          )}
+          </div>
 
           {tab === 'npcs' && (
             <NpcGeneratorPanel
@@ -220,6 +264,28 @@ export const ScenarioStudio: React.FC<ScenarioStudioProps> = ({
               setting={scenario.setting}
               gmNotes={scenario.notes}
               npcs={scenario.npcs}
+              onSaveNpcs={handleSaveNpcs}
+              onOpenNote={handleOpenNote}
+              gridColumns="full"
+            />
+          )}
+
+          {tab === 'timeline' && (
+            <WorldTimelinePanel
+              tableId={scenario.id}
+              notes={scenario.notes}
+              npcs={scenario.npcs}
+              onOpenNote={handleOpenNote}
+              onSaveNotes={handleSaveNotes}
+            />
+          )}
+
+          {tab === 'family' && (
+            <FamilyTreePanel
+              tableId={scenario.id}
+              notes={scenario.notes}
+              npcs={scenario.npcs}
+              onOpenNote={handleOpenNote}
               onSaveNpcs={handleSaveNpcs}
             />
           )}

@@ -5,8 +5,10 @@ import {
   BellOff,
   BookOpen,
   Check,
+  Clock,
   Dices,
   FileDiff,
+  GitBranch,
   NotebookPen,
   Play,
   QrCode,
@@ -37,6 +39,8 @@ import { getSettingDef } from '../systems/risus';
 import { SessionLogPanel } from './SessionLogPanel';
 import { ObsidianNotesPanel } from './ObsidianNotesPanel';
 import { NpcGeneratorPanel } from './NpcGeneratorPanel';
+import { WorldTimelinePanel } from './WorldTimelinePanel';
+import { FamilyTreePanel } from './FamilyTreePanel';
 import { ConflictResolutionPanel } from './ConflictResolutionPanel';
 import { RisusSheet } from './RisusSheet';
 import { HybridDiceModal } from './HybridDiceModal';
@@ -88,7 +92,13 @@ export const GmWorkspace: React.FC<GmWorkspaceProps> = ({
   onTransferTool,
 }) => {
   const settingDef = getSettingDef(table.setting);
-  const [mainTab, setMainTab] = useState<'notes' | 'conflict' | 'sheets' | 'npcs' | 'log'>('notes');
+  const [mainTab, setMainTab] = useState<'notes' | 'conflict' | 'sheets' | 'npcs' | 'timeline' | 'family' | 'log'>('notes');
+  const [jumpNote, setJumpNote] = useState<{ id: string; nonce: number } | undefined>(undefined);
+
+  function handleOpenNote(noteId: string) {
+    setJumpNote((prev) => ({ id: noteId, nonce: (prev?.nonce || 0) + 1 }));
+    setMainTab('notes');
+  }
   const activeConflict: ConflictState = table.conflict || {
     title: 'Conflito Atual',
     round: 1,
@@ -301,9 +311,9 @@ export const GmWorkspace: React.FC<GmWorkspaceProps> = ({
         {/* Left / Primary Studio Pane (8 cols) */}
         <div className="lg:col-span-8 flex flex-col min-h-0 rounded-2xl bg-[#141821] border border-slate-800 overflow-hidden">
           <div className="hidden lg:flex items-center justify-between px-4 border-b border-slate-800 bg-[#10131b] shrink-0">
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-1 overflow-x-auto">
               {[
-                { id: 'notes' as const, label: 'Notas (Obsidian)', icon: NotebookPen },
+                { id: 'notes' as const, label: 'Notas', icon: NotebookPen },
                 {
                   id: 'conflict' as const,
                   label: `Conflitos (${activeConflict.pcIds.length + activeConflict.npcInstances.length})`,
@@ -311,6 +321,8 @@ export const GmWorkspace: React.FC<GmWorkspaceProps> = ({
                 },
                 { id: 'sheets' as const, label: `Fichas (${table.characters.length})`, icon: Users },
                 { id: 'npcs' as const, label: `NPCs (${table.npcs.length})`, icon: Sparkles },
+                { id: 'timeline' as const, label: 'Linha do Tempo', icon: Clock },
+                { id: 'family' as const, label: 'Genealogia', icon: GitBranch },
               ].map((t) => {
                 const Icon = t.icon;
                 return (
@@ -318,13 +330,13 @@ export const GmWorkspace: React.FC<GmWorkspaceProps> = ({
                     key={t.id}
                     type="button"
                     onClick={() => setMainTab(t.id)}
-                    className={`px-3.5 py-2.5 text-xs font-semibold flex items-center gap-1.5 border-b-2 transition-colors ${
+                    className={`px-3 py-2.5 text-xs font-semibold flex items-center gap-1.5 border-b-2 transition-colors whitespace-nowrap ${
                       mainTab === t.id
                         ? 'border-amber-400 text-amber-300'
                         : 'border-transparent text-slate-400 hover:text-slate-200'
                     }`}
                   >
-                    <Icon className="w-4 h-4" /> {t.label}
+                    <Icon className="w-3.5 h-3.5" /> {t.label}
                   </button>
                 );
               })}
@@ -335,7 +347,7 @@ export const GmWorkspace: React.FC<GmWorkspaceProps> = ({
           </div>
 
           <div className="flex-1 overflow-y-auto p-3.5 sm:p-4 min-h-0">
-            {mainTab === 'notes' && (
+            <div className={mainTab === 'notes' ? 'h-full' : 'hidden'}>
               <ObsidianNotesPanel
                 tableId={table.id}
                 notes={table.gmNotes}
@@ -345,8 +357,10 @@ export const GmWorkspace: React.FC<GmWorkspaceProps> = ({
                 scenarioFolderName={table.scenarioFolderName}
                 initiallyCollapsedFolders={table.scenarioFolderName ? [table.scenarioFolderName] : []}
                 defaultNewNoteFolder="Campanha/Sessão 1"
+                initialSelectedNoteId={jumpNote?.id}
+                jumpNoteNonce={jumpNote?.nonce}
               />
-            )}
+            </div>
 
             {mainTab === 'conflict' && (
               <ConflictResolutionPanel
@@ -380,6 +394,7 @@ export const GmWorkspace: React.FC<GmWorkspaceProps> = ({
                 gmNotes={table.gmNotes}
                 npcs={table.npcs}
                 onSaveNpcs={onSaveNpcs}
+                onOpenNote={handleOpenNote}
                 onRollForNpc={(npc) => {
                   setDiceContext({
                     characterName: npc.name,
@@ -388,6 +403,26 @@ export const GmWorkspace: React.FC<GmWorkspaceProps> = ({
                   });
                   setShowDiceModal(true);
                 }}
+              />
+            )}
+
+            {mainTab === 'timeline' && (
+              <WorldTimelinePanel
+                tableId={table.id}
+                notes={table.gmNotes}
+                npcs={table.npcs}
+                onOpenNote={handleOpenNote}
+                onSaveNotes={onSaveNotes}
+              />
+            )}
+
+            {mainTab === 'family' && (
+              <FamilyTreePanel
+                tableId={table.id}
+                notes={table.gmNotes}
+                npcs={table.npcs}
+                onOpenNote={handleOpenNote}
+                onSaveNpcs={onSaveNpcs}
               />
             )}
 

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Shuffle,
   Trash2,
@@ -10,10 +10,27 @@ import {
   Check,
   X,
   Wrench,
+  Clock,
+  GitBranch,
+  ExternalLink,
 } from 'lucide-react';
-import type { AdventureNote, CampaignSetting, NpcRecord, RisusCliche, RisusTool } from '../types';
+import type {
+  AdventureNote,
+  CampaignSetting,
+  NpcManualRelation,
+  NpcRecord,
+  RisusCliche,
+  RisusTool,
+} from '../types';
 import { getSettingDef } from '../systems/risus';
 import { generateSettingAwareNpc } from '../lib/risusGenerator';
+import {
+  RELATION_PRESETS,
+  extractWorldGraph,
+  getEventsForNpc,
+  getRelationsForNpc,
+} from '../lib/worldGraph';
+import { FamilyTreeQuickModal } from './FamilyTreePanel';
 
 interface NpcGeneratorPanelProps {
   tableId: string;
@@ -22,6 +39,8 @@ interface NpcGeneratorPanelProps {
   npcs: NpcRecord[];
   onSaveNpcs: (npcs: NpcRecord[]) => void;
   onRollForNpc?: (npc: NpcRecord) => void;
+  onOpenNote?: (noteId: string) => void;
+  gridColumns?: 'full' | 'split';
 }
 
 export const NpcGeneratorPanel: React.FC<NpcGeneratorPanelProps> = ({
@@ -31,14 +50,59 @@ export const NpcGeneratorPanel: React.FC<NpcGeneratorPanelProps> = ({
   npcs,
   onSaveNpcs,
   onRollForNpc,
+  onOpenNote,
+  gridColumns = 'split',
 }) => {
   const settingDef = getSettingDef(setting);
+  const worldGraph = useMemo(() => extractWorldGraph(gmNotes, npcs), [gmNotes, npcs]);
+  const [quickTreePersonName, setQuickTreePersonName] = useState<string | null>(null);
   const [mode, setMode] = useState<'random' | 'manual'>('random');
   const [customName, setCustomName] = useState('');
   const [totalDice, setTotalDice] = useState(8);
   const [description, setDescription] = useState('');
   const [manualCliches, setManualCliches] = useState('');
   const [manualTools, setManualTools] = useState('');
+
+  // Quick add manual relation directly from an NPC card (hybrid workflow)
+  const [addingRelForNpcId, setAddingRelForNpcId] = useState<string | null>(null);
+  const [quickRelLabel, setQuickRelLabel] = useState('aliado de');
+  const [quickRelTarget, setQuickRelTarget] = useState('');
+
+  function handleAddManualRelation(npcId: string, e: React.FormEvent) {
+    e.preventDefault();
+    if (!quickRelLabel.trim() || !quickRelTarget.trim()) return;
+    const matched = npcs.find(
+      (n) => n.name.trim().toLowerCase() === quickRelTarget.trim().toLowerCase()
+    );
+    const newRel: NpcManualRelation = {
+      id: `mrel_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      targetNpcId: matched?.id,
+      targetName: matched?.name || quickRelTarget.trim(),
+      label: quickRelLabel.trim(),
+    };
+    onSaveNpcs(
+      npcs.map((n) =>
+        n.id === npcId
+          ? { ...n, manualRelations: [...(n.manualRelations || []), newRel] }
+          : n
+      )
+    );
+    setQuickRelTarget('');
+    setAddingRelForNpcId(null);
+  }
+
+  function handleRemoveManualRelation(ownerNpcId: string, manualRelationId: string) {
+    onSaveNpcs(
+      npcs.map((n) =>
+        n.id === ownerNpcId
+          ? {
+              ...n,
+              manualRelations: (n.manualRelations || []).filter((r) => r.id !== manualRelationId),
+            }
+          : n
+      )
+    );
+  }
 
   // Inline NPC Template Editor state
   const [editingNpcId, setEditingNpcId] = useState<string | null>(null);
@@ -259,22 +323,29 @@ export const NpcGeneratorPanel: React.FC<NpcGeneratorPanelProps> = ({
         </button>
       </form>
 
-      {/* Saved NPCs */}
-      <div className="flex-1 overflow-y-auto space-y-3">
+      {/* Saved NPCs (Responsive 3-column grid on PC/laptop) */}
+      <div className="flex-1 overflow-y-auto">
         {npcs.length === 0 ? (
           <div className="text-center py-8 text-xs text-slate-500">
             Nenhum NPC criado nesta mesa ainda. Crie templates aqui para reutilizá-los na aba <strong>Conflitos</strong>!
           </div>
         ) : (
-          npcs.map((npc) => {
-            const isEditing = editingNpcId === npc.id && editDraft;
+          <div
+            className={`grid gap-3 items-start ${
+              gridColumns === 'full'
+                ? 'grid-cols-1 md:grid-cols-2 lg:grid-cols-3'
+                : 'grid-cols-1 md:grid-cols-2 xl:grid-cols-3'
+            }`}
+          >
+            {npcs.map((npc) => {
+              const isEditing = editingNpcId === npc.id && editDraft;
 
-            if (isEditing && editDraft) {
-              return (
-                <div
-                  key={npc.id}
-                  className="rounded-xl bg-[#12161f] border border-amber-500/50 p-4 space-y-3"
-                >
+              if (isEditing && editDraft) {
+                return (
+                  <div
+                    key={npc.id}
+                    className="md:col-span-2 rounded-xl bg-[#12161f] border border-amber-500/50 p-4 space-y-3"
+                  >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-bold uppercase text-amber-400">Editando Template de NPC</span>
                     <div className="flex items-center gap-1.5">
@@ -533,45 +604,59 @@ export const NpcGeneratorPanel: React.FC<NpcGeneratorPanelProps> = ({
               );
             }
 
-            return (
-              <div
-                key={npc.id}
-                className="rounded-xl bg-[#12161f] border border-slate-800 p-3.5 space-y-2.5"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <h4 className="text-sm font-bold text-white">{npc.name}</h4>
-                    <p className="text-xs text-slate-300 mt-0.5">{npc.description}</p>
-                  </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    {onRollForNpc && (
+              const rels = getRelationsForNpc(worldGraph, npc);
+              const evs = getEventsForNpc(worldGraph, npc);
+              const hasFamilyRelations = rels.some((r) => r.category !== 'other');
+
+              return (
+                <div
+                  key={npc.id}
+                  className="rounded-xl bg-[#12161f] border border-slate-800 p-3.5 space-y-2.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <h4 className="text-sm font-bold text-white truncate">{npc.name}</h4>
+                      <p className="text-xs text-slate-300 mt-0.5 line-clamp-3">{npc.description}</p>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {hasFamilyRelations && (
+                        <button
+                          type="button"
+                          onClick={() => setQuickTreePersonName(npc.name)}
+                          className="p-1.5 rounded-lg bg-pink-500/15 hover:bg-pink-500/25 text-pink-300"
+                          title="Consulta rápida da Árvore Genealógica deste personagem"
+                        >
+                          <GitBranch className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      {onRollForNpc && (
+                        <button
+                          type="button"
+                          onClick={() => onRollForNpc(npc)}
+                          className="p-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300"
+                          title="Rolar selecionando Clichê e Ferramenta deste NPC"
+                        >
+                          <Dices className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={() => onRollForNpc(npc)}
-                        className="p-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300"
-                        title="Rolar selecionando Clichê e Ferramenta deste NPC"
+                        onClick={() => startEditing(npc)}
+                        className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-amber-300"
+                        title="Editar NPC"
                       >
-                        <Dices className="w-3.5 h-3.5" />
+                        <Edit3 className="w-3.5 h-3.5" />
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => startEditing(npc)}
-                      className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-amber-300"
-                      title="Editar NPC"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDelete(npc.id)}
-                      className="p-1.5 rounded-lg text-slate-500 hover:text-red-400 hover:bg-slate-800"
-                      title="Excluir NPC"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(npc.id)}
+                        className="p-1.5 rounded-lg text-slate-500 hover:text-red-400 hover:bg-slate-800"
+                        title="Excluir NPC"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
-                </div>
 
                 {/* Clichés with quick +/- adjustment right on the card */}
                 <div className="flex flex-wrap gap-1.5">
@@ -608,11 +693,157 @@ export const NpcGeneratorPanel: React.FC<NpcGeneratorPanelProps> = ({
                     {npc.tools.map((t) => `${t.name} (+${t.bonus}d)`).join(', ')}
                   </div>
                 )}
+
+                {/* Bidirectional Relationships (extracted from Notes + manual) */}
+                <>
+                  <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] font-bold uppercase text-purple-400 flex items-center gap-1">
+                            <GitBranch className="w-3 h-3" /> Relacionamentos ({rels.length})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAddingRelForNpcId((cur) => (cur === npc.id ? null : npc.id));
+                              setQuickRelTarget('');
+                            }}
+                            className="text-[10px] font-semibold px-2 py-0.5 rounded bg-purple-500/15 hover:bg-purple-500/25 text-purple-300"
+                          >
+                            + Relação
+                          </button>
+                        </div>
+
+                        {rels.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {rels.map((r) => (
+                              <span
+                                key={r.id}
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] border ${
+                                  r.category === 'other'
+                                    ? 'bg-purple-500/10 border-purple-500/25 text-slate-200'
+                                    : 'bg-pink-500/10 border-pink-500/30 text-pink-100'
+                                }`}
+                                title={
+                                  r.source === 'note' && r.sourceNoteTitle
+                                    ? `Extraído da nota: ${r.sourceNoteTitle}`
+                                    : 'Adicionado manualmente na ficha'
+                                }
+                              >
+                                <span className="opacity-80">{r.label}</span>
+                                <strong className="text-white">{r.otherName}</strong>
+                                {r.source === 'note' && r.sourceNoteId && onOpenNote && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenNote(r.sourceNoteId!)}
+                                    className="text-slate-400 hover:text-amber-300 ml-0.5"
+                                    title={`Abrir nota: ${r.sourceNoteTitle}`}
+                                  >
+                                    <ExternalLink className="w-2.5 h-2.5" />
+                                  </button>
+                                )}
+                                {r.source === 'manual' && r.manualOwnerNpcId && r.manualRelationId && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleRemoveManualRelation(r.manualOwnerNpcId!, r.manualRelationId!)
+                                    }
+                                    className="text-slate-500 hover:text-red-400 ml-0.5"
+                                    title="Remover relação manual"
+                                  >
+                                    <X className="w-2.5 h-2.5" />
+                                  </button>
+                                )}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        {addingRelForNpcId === npc.id && (
+                          <form
+                            onSubmit={(e) => handleAddManualRelation(npc.id, e)}
+                            className="flex flex-wrap items-center gap-1.5 pt-1"
+                          >
+                            <datalist id={`quick_rel_presets_${npc.id}`}>
+                              {RELATION_PRESETS.map((p) => (
+                                <option key={p.label} value={p.label} />
+                              ))}
+                            </datalist>
+                            <datalist id={`quick_rel_targets_${npc.id}`}>
+                              {npcs
+                                .filter((other) => other.id !== npc.id)
+                                .map((other) => (
+                                  <option key={other.id} value={other.name} />
+                                ))}
+                            </datalist>
+                            <input
+                              type="text"
+                              required
+                              list={`quick_rel_presets_${npc.id}`}
+                              value={quickRelLabel}
+                              onChange={(e) => setQuickRelLabel(e.target.value)}
+                              placeholder="Relação (ex: pai de)"
+                              className="w-32 rounded-lg bg-[#0b0e14] border border-slate-700 px-2 py-1 text-[11px] text-purple-200"
+                            />
+                            <input
+                              type="text"
+                              required
+                              list={`quick_rel_targets_${npc.id}`}
+                              value={quickRelTarget}
+                              onChange={(e) => setQuickRelTarget(e.target.value)}
+                              placeholder="Nome do outro NPC..."
+                              className="flex-1 min-w-[120px] rounded-lg bg-[#0b0e14] border border-slate-700 px-2 py-1 text-[11px] text-white"
+                            />
+                            <button
+                              type="submit"
+                              className="px-2.5 py-1 rounded-lg bg-purple-500 hover:bg-purple-400 text-white font-bold text-[11px]"
+                            >
+                              Salvar
+                            </button>
+                          </form>
+                        )}
+                      </div>
+
+                      {/* Participated Important Events */}
+                      {evs.length > 0 && (
+                        <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
+                          <div className="text-[10px] font-bold uppercase text-emerald-400 flex items-center gap-1">
+                            <Clock className="w-3 h-3" /> Participou de Eventos ({evs.length})
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {evs.map((ev) => (
+                              <button
+                                key={ev.id}
+                                type="button"
+                                onClick={() => onOpenNote && onOpenNote(ev.sourceNoteId)}
+                                className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/25 hover:bg-emerald-500/20 text-[11px] text-left transition-colors"
+                                title={`Ver na nota: ${ev.sourceNoteTitle}`}
+                              >
+                                <span className="font-mono text-[10px] text-emerald-300 font-bold">
+                                  {ev.dateLabel}
+                                </span>
+                                <span className="text-slate-200 font-semibold">{ev.title}</span>
+                                {onOpenNote && <ExternalLink className="w-2.5 h-2.5 text-emerald-400" />}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                </>
               </div>
-            );
-          })
+              );
+            })}
+          </div>
         )}
       </div>
+
+      {quickTreePersonName && (
+        <FamilyTreeQuickModal
+          personName={quickTreePersonName}
+          notes={gmNotes}
+          npcs={npcs}
+          onClose={() => setQuickTreePersonName(null)}
+        />
+      )}
     </div>
   );
 };

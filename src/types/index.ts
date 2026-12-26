@@ -223,6 +223,16 @@ export interface PlayerSessionNote {
 
 // --- NPCs (Same Risus structure!) ---
 
+export type RelationCategory = 'parent' | 'child' | 'spouse' | 'sibling' | 'other';
+
+export interface NpcManualRelation {
+  id: string;
+  targetNpcId?: string;
+  targetName: string;
+  label: string;
+  note?: string;
+}
+
 export interface NpcRecord {
   id: string;
   tableId: string;
@@ -234,7 +244,38 @@ export interface NpcRecord {
   quirk: string;
   motivation: string;
   notes: string;
+  manualRelations?: NpcManualRelation[];
   createdAt: string;
+}
+
+export interface WorldEventEntry {
+  id: string;
+  dateLabel: string;
+  sortKey: number;
+  title: string;
+  description: string;
+  sourceNoteId: string;
+  sourceNoteTitle: string;
+  sourceNoteFolder: string;
+  participantNames: string[];
+  participantNpcIds: string[];
+}
+
+export interface WorldRelationEntry {
+  id: string;
+  fromName: string;
+  fromNpcId?: string;
+  toName: string;
+  toNpcId?: string;
+  label: string;
+  inverseLabel: string;
+  category: RelationCategory;
+  note?: string;
+  source: 'note' | 'manual';
+  sourceNoteId?: string;
+  sourceNoteTitle?: string;
+  manualOwnerNpcId?: string;
+  manualRelationId?: string;
 }
 
 // --- GM Conflict Resolution State ---

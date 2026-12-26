@@ -151,12 +151,23 @@ app.post('/api/tables', (req, res) => {
 
     initialNotes = [campaignStarterNote, ...clonedScenarioNotes];
 
-    initialNpcs = sourceScenario.npcs.map((npc, idx) => ({
+    const npcIdMap = new Map<string, string>();
+    const clonedNpcsBase = sourceScenario.npcs.map((npc, idx) => {
+      const newId = `npc_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+      npcIdMap.set(npc.id, newId);
+      return { npc, newId };
+    });
+
+    initialNpcs = clonedNpcsBase.map(({ npc, newId }) => ({
       ...npc,
-      id: `npc_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+      id: newId,
       tableId,
       cliches: npc.cliches.map((c) => ({ ...c })),
       tools: npc.tools.map((t) => ({ ...t })),
+      manualRelations: (npc.manualRelations || []).map((mr) => ({
+        ...mr,
+        targetNpcId: mr.targetNpcId ? npcIdMap.get(mr.targetNpcId) || mr.targetNpcId : undefined,
+      })),
     }));
   }
 
